@@ -13,12 +13,15 @@ import {
 } from '@/lib/forms';
 
 const departmentSchema = z.object({
+  // Optional: left blank, the 0033 trigger generates DEP-001 or PARENT-01.
+  // Ignored on update — a code is fixed once created.
   code: z
     .string()
     .trim()
-    .min(2, 'At least 2 characters')
     .max(32)
-    .regex(/^[A-Za-z0-9_-]+$/, 'Letters, digits, hyphen and underscore only'),
+    .refine((value) => value === '' || value.length >= 2, 'At least 2 characters')
+    .refine((value) => value === '' || /^[A-Za-z0-9_-]+$/.test(value), 'Letters, digits, hyphen and underscore only')
+    .optional(),
   name_en: z.string().trim().min(2, 'Required').max(200),
   name_ar: z.string().trim().min(2, 'Required').max(200),
   manager_id: z.string().trim().optional(),
@@ -38,7 +41,7 @@ export async function createDepartment(_prev: ActionState, formData: FormData): 
   const supabase = await createServerSupabase();
   const { error } = await supabase.from('departments').insert({
     company_id: scope.companyId,
-    code: parsed.data.code,
+    code: parsed.data.code ?? '',
     name_en: parsed.data.name_en,
     name_ar: parsed.data.name_ar,
     manager_id: nullIfBlank(parsed.data.manager_id),
@@ -73,7 +76,6 @@ export async function updateDepartment(_prev: ActionState, formData: FormData): 
   const { error } = await supabase
     .from('departments')
     .update({
-      code: parsed.data.code,
       name_en: parsed.data.name_en,
       name_ar: parsed.data.name_ar,
       manager_id: nullIfBlank(parsed.data.manager_id),

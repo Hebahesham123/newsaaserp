@@ -46,7 +46,10 @@ export function DepartmentForm({
           },
         ] as FieldSpec[])
       : []),
-    { kind: 'text', name: 'code', label: t.common.code, defaultValue: department?.code, required: true, dir: 'ltr', placeholder: 'OPS' },
+    // Blank on create → the database generates it (0033). Fixed once created.
+    editing
+      ? { kind: 'text', name: 'code', label: t.common.code, defaultValue: department.code, readOnly: true, dir: 'ltr', hint: t.org.codeLocked }
+      : { kind: 'text', name: 'code', label: t.common.code, dir: 'ltr', placeholder: t.org.codeAuto, hint: t.org.codeAutoHint },
     {
       kind: 'select',
       name: 'manager_id',

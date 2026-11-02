@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { getDictionary, getLocale } from '@/i18n/server';
 import { LoginForm } from './login-form';
 
@@ -44,6 +45,18 @@ export default async function LoginPage({
             </ol>
           </div>
         )}
+
+        {configured ? (
+          <p className="mt-4 text-center text-sm text-ink-muted">
+            <Link href="/pricing" className="text-brand hover:underline">
+              {t.subscriptions.viewPlans}
+            </Link>
+            {' · '}
+            <Link href="/signup" className="text-brand hover:underline">
+              {t.subscriptions.requestAccess}
+            </Link>
+          </p>
+        ) : null}
 
         <p className="mt-6 text-center text-xs text-ink-subtle" dir={locale === 'ar' ? 'rtl' : 'ltr'}>
           {t.app.name} · {t.app.tagline}

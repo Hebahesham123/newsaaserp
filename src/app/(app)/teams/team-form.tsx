@@ -58,7 +58,10 @@ export function TeamForm({
         ] as FieldSpec[])
       : []),
 
-    { kind: 'text', name: 'code', label: t.common.code, defaultValue: team?.code, required: true, dir: 'ltr', placeholder: 'CONF-A' },
+    // Blank on create → the database generates it (0033). Fixed once created.
+    editing
+      ? { kind: 'text', name: 'code', label: t.common.code, defaultValue: team.code, readOnly: true, dir: 'ltr', hint: t.org.codeLocked }
+      : { kind: 'text', name: 'code', label: t.common.code, dir: 'ltr', placeholder: t.org.codeAuto, hint: t.org.teamCodeAutoHint },
     { kind: 'text', name: 'name', label: t.common.name, defaultValue: team?.name, required: true },
     {
       kind: 'select',

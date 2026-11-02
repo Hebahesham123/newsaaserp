@@ -15,12 +15,15 @@ import {
 } from '@/lib/forms';
 
 const teamSchema = z.object({
+  // Optional: left blank, the 0033 trigger generates DEPT-T01 or TEAM-001.
+  // Ignored on update — a code is fixed once created.
   code: z
     .string()
     .trim()
-    .min(2, 'At least 2 characters')
     .max(32)
-    .regex(/^[A-Za-z0-9_-]+$/, 'Letters, digits, hyphen and underscore only'),
+    .refine((value) => value === '' || value.length >= 2, 'At least 2 characters')
+    .refine((value) => value === '' || /^[A-Za-z0-9_-]+$/.test(value), 'Letters, digits, hyphen and underscore only')
+    .optional(),
   name: z.string().trim().min(2, 'Required').max(200),
   department_id: z.string().trim().optional(),
   leader_id: z.string().trim().optional(),
@@ -41,7 +44,6 @@ function list(value: string | undefined): string[] {
 
 function toRow(values: z.infer<typeof teamSchema>, formData: FormData) {
   return {
-    code: values.code,
     name: values.name,
     department_id: nullIfBlank(values.department_id),
     leader_id: nullIfBlank(values.leader_id),
@@ -73,6 +75,7 @@ export async function createTeam(_prev: ActionState, formData: FormData): Promis
   const supabase = await createServerSupabase();
   const { error } = await supabase.from('teams').insert({
     ...toRow(parsed.data, formData),
+    code: parsed.data.code ?? '',
     company_id: scope.companyId,
     created_by: session.profile.id,
   });

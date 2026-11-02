@@ -2,7 +2,17 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import type { Database } from '@/lib/supabase/database.types';
 
-const PUBLIC_ROUTES = ['/login', '/auth/callback', '/auth/confirm', '/forgot-password', '/reset-password'];
+// `/pricing` and `/signup` are the public plan picker and its request form.
+// The form only records a request; accounts are still created by invitation.
+const PUBLIC_ROUTES = [
+  '/login',
+  '/auth/callback',
+  '/auth/confirm',
+  '/forgot-password',
+  '/reset-password',
+  '/pricing',
+  '/signup',
+];
 
 /**
  * Refreshes the Supabase session on every request and gates the app shell.
