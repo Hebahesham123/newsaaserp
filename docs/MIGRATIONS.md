@@ -1,6 +1,6 @@
 # Running the migrations
 
-All 29 migration files, in the order they must run. They are ordinary SQL and are ordered by filename —
+All 34 migration files, in the order they must run. They are ordinary SQL and are ordered by filename —
 the timestamp prefix *is* the order, so never rename them.
 
 > **Read this first.** These files have been parsed and cross-checked (no duplicate table, type, view,
@@ -43,8 +43,13 @@ the timestamp prefix *is* the order, so never rename them.
 | 27 | `20261018090000_0027_affiliate_commission_engine.sql` | - | Product commission rules (fixed/percentage/markup), line commission triggers, 2 permissions |
 | 28 | `20261018090100_0028_tickets_sla_kpi.sql` | - | Tickets, ticket types, the SLA gate, KPI impact on confirmed responsibility, 6 permissions |
 | 29 | `20261018090200_0029_orders_list_and_import.sql` | - | Saved views, column preferences, governorates/cities, bulk import, 4 permissions |
+| 30 | `20261102090000_0030_orders_views.sql` | - | Shared saved views readable company-wide, `orders.views.share`, activity-log line per bulk action/export |
+| 31 | `20261102090100_0031_order_entry.sql` | - | `create_order_with_items`: an order and its lines in one transaction (manual entry, import) |
+| 32 | `20261102090200_0032_ticket_rules.sql` | - | `ticket_types.responsible_party` + routing trigger; fixes: type severity now reaches tickets, repeat KPI penalties accumulate |
+| 33 | `20261102090300_0033_subscriptions_and_codes.sql` | - | Plan pricing columns, `company_subscriptions`, `signup_requests`, plan-change functions, auto department/team codes, 3 permissions |
+| 34 | `20261102090400_0034_kpi_and_hierarchy.sql` | - | KPI weight/archive, manager-loop guard, hierarchy helpers, `orders.view.team` (see your team's orders) |
 
-**Totals:** 102 tables · 82 enum types · 29 views · 212 indexes · 201 RLS policies
+**Totals (through 0029; not yet recounted for 0030–0034):** 102 tables · 82 enum types · 29 views · 212 indexes · 201 RLS policies
 · 186 permission codes across 24 roles.
 
 ---
@@ -56,7 +61,7 @@ Applies every file in order and records what ran, so re-running is safe.
 ```bash
 # Local Postgres in Docker
 npx supabase start
-npx supabase db reset          # drops, recreates, runs all 29 in order
+npx supabase db reset          # drops, recreates, runs all 34 in order
 
 # Or against a hosted project
 npx supabase link --project-ref <your-project-ref>
@@ -97,7 +102,12 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f supabase/migrations/20260915090300_0026_users_customers_affiliates.sql \
   -f supabase/migrations/20261018090000_0027_affiliate_commission_engine.sql \
   -f supabase/migrations/20261018090100_0028_tickets_sla_kpi.sql \
-  -f supabase/migrations/20261018090200_0029_orders_list_and_import.sql
+  -f supabase/migrations/20261018090200_0029_orders_list_and_import.sql \
+  -f supabase/migrations/20261102090000_0030_orders_views.sql \
+  -f supabase/migrations/20261102090100_0031_order_entry.sql \
+  -f supabase/migrations/20261102090200_0032_ticket_rules.sql \
+  -f supabase/migrations/20261102090300_0033_subscriptions_and_codes.sql \
+  -f supabase/migrations/20261102090400_0034_kpi_and_hierarchy.sql
 ```
 
 `-v ON_ERROR_STOP=1` matters: without it psql keeps going after a failure and leaves a half-built

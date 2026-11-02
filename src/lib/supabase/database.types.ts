@@ -293,6 +293,12 @@ export type KpiDefinitionRow = {
   default_target: number | null;
   is_active: boolean;
   sort_order: number;
+  /** 0034 — relative weight towards a subject's overall score. */
+  weight: number;
+  /** 0034 — who this KPI is meant to measure; the UI default for entries. */
+  default_subject: KpiSubject;
+  archived_at: string | null;
+  archived_by: string | null;
   created_at: string;
   updated_at: string;
   created_by: string | null;
@@ -342,6 +348,9 @@ export type KpiPerformanceRow = {
   actual_value: number | null;
   achievement_pct: number | null;
   status: 'pending' | 'untargeted' | 'achieved' | 'at_risk' | 'missed';
+  /** 0034 */
+  weight: number;
+  note: string | null;
 };
 
 // --- users, customers & affiliates (0026) ------------------------------------
@@ -476,6 +485,61 @@ export type PlanRow = {
   updated_at: string;
   created_by: string | null;
   updated_by: string | null;
+  // 0033 — what the pricing page needs.
+  yearly_price: number | null;
+  trial_days: number;
+  tagline_en: string | null;
+  tagline_ar: string | null;
+  is_featured: boolean;
+  is_public: boolean;
+  /** Prices are placeholders until edited. */
+  is_sample_pricing: boolean;
+};
+
+// --- subscriptions & sign-up requests (0033) ---------------------------------
+
+export type SubscriptionStatus = 'trial' | 'active' | 'past_due' | 'cancelled' | 'expired';
+export type BillingCycle = 'monthly' | 'yearly';
+export type SignupRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export type CompanySubscriptionRow = {
+  id: string;
+  company_id: string;
+  plan_id: string;
+  status: SubscriptionStatus;
+  billing_cycle: BillingCycle;
+  price: number | null;
+  currency: string;
+  starts_on: string;
+  trial_ends_on: string | null;
+  renews_on: string | null;
+  ends_on: string | null;
+  cancelled_at: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+  created_by: string | null;
+  updated_by: string | null;
+};
+
+export type SignupRequestRow = {
+  id: string;
+  plan_id: string | null;
+  billing_cycle: BillingCycle;
+  company_name: string;
+  contact_name: string;
+  email: string;
+  phone: string | null;
+  country: string | null;
+  expected_orders_per_month: number | null;
+  message: string | null;
+  status: SignupRequestStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  company_id: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 export type PlanEntitlementRow = {
@@ -1402,11 +1466,22 @@ export type TicketTypeRow = {
   default_priority: TicketPriority;
   kpi_id: string | null;
   kpi_weight: number;
+  /** 0032 — which party a confirmed ticket counts against. */
+  responsible_party: TicketResponsibleParty;
   is_active: boolean;
   sort_order: number;
   created_at: string;
   updated_at: string;
+  created_by: string | null;
+  updated_by: string | null;
 };
+
+export type TicketResponsibleParty =
+  | 'order_owner'
+  | 'team_leader'
+  | 'department_manager'
+  | 'reporter'
+  | 'manual';
 
 export type TicketRow = {
   id: string;
@@ -2396,6 +2471,11 @@ export type SavedFilterRow = {
   scope: string;
   filters: Json;
   is_default: boolean;
+  /** 0029 — §8 a view also remembers how the rows were being looked at. */
+  columns: Json;
+  sort: Json;
+  date_range: Json;
+  is_shared: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -2475,6 +2555,9 @@ export type Database = {
       plans: Table<PlanRow, 'code' | 'name_en' | 'name_ar'>;
       plan_entitlements: Table<PlanEntitlementRow, 'plan_id' | 'feature_id'>;
       company_entitlements: Table<CompanyEntitlementRow, 'company_id' | 'feature_id'>;
+      // subscriptions & sign-up requests — 0033
+      company_subscriptions: Table<CompanySubscriptionRow, 'company_id' | 'plan_id'>;
+      signup_requests: Table<SignupRequestRow, 'company_name' | 'contact_name' | 'email'>;
 
       // organisation & KPIs — 0025
       kpi_definitions: Table<KpiDefinitionRow, 'company_id' | 'department_id' | 'code' | 'name_en' | 'name_ar'>;
@@ -2675,6 +2758,15 @@ export type Database = {
     };
     Functions: {
       my_permission_codes: { Args: Record<string, never>; Returns: string[] };
+      /** 0034 — everyone below the signed-in user through any line of authority. */
+      my_subordinate_ids: { Args: Record<string, never>; Returns: string[] };
+      /** 0031 — an order and its lines in one transaction (manual entry, import). */
+      create_order_with_items: { Args: { p_order: Json; p_items: Json }; Returns: string };
+      /** 0030 — one activity-log line per orders bulk action or export. */
+      log_order_bulk_action: {
+        Args: { p_action: string; p_order_ids: string[]; p_summary: string; p_detail?: Json };
+        Returns: undefined;
+      };
       my_field_policies: {
         Args: Record<string, never>;
         Returns: {
@@ -2742,6 +2834,24 @@ export type Database = {
       rebuild_order_costs: { Args: { p_order_id: string }; Returns: void };
       /** §3.9 — bundle cost rolled up from its components. */
       bundle_cost: { Args: { p_bundle_product_id: string }; Returns: number };
+      /** 0033 — put a company on a plan; closes the current subscription. */
+      change_company_plan: {
+        Args: {
+          p_company_id: string;
+          p_plan_id: string;
+          p_billing_cycle?: BillingCycle;
+          p_status?: SubscriptionStatus;
+          p_price?: number | null;
+          p_starts_on?: string;
+          p_note?: string | null;
+        };
+        Returns: string;
+      };
+      /** 0033 — change the state of the current subscription. */
+      set_subscription_status: {
+        Args: { p_company_id: string; p_status: SubscriptionStatus; p_note?: string | null };
+        Returns: void;
+      };
     };
     Enums: {
       company_status: CompanyStatus;

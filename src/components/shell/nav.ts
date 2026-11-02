@@ -10,9 +10,11 @@ import {
   ClipboardCheck,
   Contact,
   CopyCheck,
+  CreditCard,
   Factory,
   FileText,
   KeyRound,
+  Layers,
   LayoutDashboard,
   Link2Off,
   ListChecks,
@@ -32,12 +34,17 @@ import {
   ShoppingCart,
   Store,
   Tags,
+  Ticket,
+  Settings2,
   TrendingUp,
   Truck,
   Undo2,
+  UserPlus,
   Users,
   UsersRound,
   Warehouse,
+  Target,
+  Workflow,
 } from 'lucide-react';
 import type { Dictionary } from '@/i18n/dictionaries/en';
 
@@ -78,6 +85,9 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/merchants', labelKey: 'merchants', permissions: ['merchants.view'], icon: Factory },
       { href: '/stores', labelKey: 'stores', permissions: ['stores.view'], icon: Store },
       { href: '/warehouses', labelKey: 'warehouses', permissions: ['warehouses.view'], icon: Warehouse },
+      { href: '/plans', labelKey: 'plans', permissions: ['plans.view', 'plans.manage'], icon: Layers },
+      { href: '/subscriptions', labelKey: 'subscriptions', permissions: ['subscriptions.view', 'subscriptions.manage'], icon: CreditCard },
+      { href: '/signup-requests', labelKey: 'signupRequests', permissions: ['signups.review'], icon: UserPlus },
     ],
   },
   {
@@ -102,6 +112,8 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: 'organisation',
     items: [
       { href: '/departments', labelKey: 'departments', permissions: ['departments.view', 'departments.manage'], icon: Network },
+      { href: '/users/hierarchy', labelKey: 'hierarchy', permissions: ['users.view'], icon: Workflow },
+      { href: '/kpis', labelKey: 'kpis', permissions: ['kpi.view', 'kpi.manage', 'kpi.record'], icon: Target },
       { href: '/teams', labelKey: 'teams', permissions: ['teams.view', 'teams.manage'], icon: UsersRound },
       { href: '/shifts', labelKey: 'shifts', permissions: ['shifts.view', 'shifts.manage'], icon: CalendarClock },
     ],
@@ -116,6 +128,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/blacklist', labelKey: 'blacklist', permissions: ['orders.blacklist.view'], icon: ShieldBan },
       { href: '/cancellation-reasons', labelKey: 'cancellationReasons', permissions: ['orders.view'], icon: ListX },
       { href: '/message-templates', labelKey: 'messageTemplates', permissions: ['orders.view'], icon: MessageSquare },
+    ],
+  },
+  {
+    labelKey: 'ticketsGroup',
+    items: [
+      { href: '/tickets', labelKey: 'tickets', permissions: ['tickets.view'], icon: Ticket },
+      { href: '/tickets/types', labelKey: 'ticketRules', permissions: ['tickets.configure'], icon: Settings2 },
     ],
   },
   {
