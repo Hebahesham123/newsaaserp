@@ -1,259 +1,264 @@
 import Link from 'next/link';
 import type { Route } from 'next';
-import { AlertTriangle, Package, Truck, Store } from 'lucide-react';
+import { CalendarDays, LayoutGrid, Pencil, Check } from 'lucide-react';
 import type { Dictionary } from '@/i18n/dictionaries/en';
-import type { CompanyDashboard } from '@/lib/dashboard';
+import type { Session } from '@/lib/auth/session';
+import { createServerSupabase } from '@/lib/supabase/server';
+import { cn } from '@/lib/utils';
 import {
-  Badge,
-  Card,
-  CardBody,
-  CardHeaderRow,
-  EmptyState,
-  Meter,
-  Notice,
-  StatTile,
-  Table,
-  Td,
-  Th,
-  Tr,
-} from '@/components/ui';
+  CARD_CATEGORIES,
+  allowedCards,
+  buildCardContext,
+  effectiveLayout,
+  loadActiveModules,
+  loadCalendar,
+  loadCards,
+} from '@/lib/dashboard-cards';
+import {
+  ORDER_SOURCES,
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+  calendarMonth,
+  dashboardHref,
+  type DashboardFilters,
+} from '@/lib/dashboard-filters';
+import { DashboardFilterBar, type DimensionOption } from './dashboard-filter-bar';
+import { DashboardCustomizer, type CustomizerLabels } from './dashboard-customizer';
+import { DashboardCalendar, DashboardCards } from './dashboard-view';
 
 /**
- * §Dashboard — the client view.
+ * §Dashboard — the client view, assembled from the card catalogue.
  *
- * Composed from whatever the caller resolved: a panel is present only when its
- * module is active and the viewer may read the data, so this component renders
- * what it is given rather than deciding anything itself. That keeps the two
- * gates — module and permission — in one place in `lib/dashboard.ts`.
+ * Gates, in order: the company's active modules and the viewer's permissions
+ * decide which cards may be offered; the person's saved layout decides which
+ * of those appear; the URL decides the date range, date basis and filters
+ * every card is computed under. Only the cards on screen are queried.
  */
-export function CompanyDashboardView({
-  data,
+export async function CompanyDashboard({
+  session,
+  companyId,
+  filters,
+  companyParam,
   t,
+  locale,
   currency,
 }: {
-  data: CompanyDashboard;
+  session: Session;
+  companyId: string;
+  filters: DashboardFilters;
+  /** Set when a platform admin is viewing a client, so links keep it. */
+  companyParam: string | null;
   t: Dictionary;
+  locale: 'en' | 'ar';
   currency: string;
 }) {
-  const { fulfillment, ecommerce, attention, funnel } = data;
+  const supabase = await createServerSupabase();
+  const labels = t.dashboardBuilder;
 
-  // The funnel is only meaningful against its own first stage: a client with no
-  // orders yet would otherwise see six full-width bars at 0%.
-  const funnelTop = funnel[0]?.count ?? 0;
+  const [modules, { data: preference }, dimensions] = await Promise.all([
+    loadActiveModules(companyId),
+    supabase
+      .from('user_table_preferences')
+      .select('columns')
+      .eq('user_id', session.profile.id)
+      .eq('screen', 'dashboard')
+      .maybeSingle(),
+    loadDimensionOptions(companyId, t, locale),
+  ]);
+
+  const allowed = allowedCards(session, modules);
+  const stored = preference ? ((preference.columns as unknown as string[] | null) ?? []) : null;
+  const layoutCards = effectiveLayout(stored, allowed);
+  const layout = layoutCards.map((card) => card.key);
+
+  const ctx = await buildCardContext(session, companyId, filters, t, locale);
+
+  const offered = allowed.map((card) => ({
+    key: card.key,
+    category: card.category,
+    label: labels.cards[card.key as keyof Dictionary['dashboardBuilder']['cards']] ?? card.key,
+  }));
+  const categories = CARD_CATEGORIES.map((key) => ({ key, label: labels.categories[key] }));
+
+  const customizerLabels: CustomizerLabels = {
+    addCard: labels.addCard,
+    addCardTitle: labels.addCardTitle,
+    addCardHint: labels.addCardHint,
+    onDashboard: labels.onDashboard,
+    add: labels.add,
+    reset: labels.reset,
+    remove: labels.remove,
+    moveEarlier: labels.moveEarlier,
+    moveLater: labels.moveLater,
+  };
+
+  const tab = (active: boolean) =>
+    cn(
+      'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors',
+      active ? 'bg-surface font-medium text-ink shadow-sm' : 'text-ink-muted hover:text-ink',
+    );
+
+  let content;
+  if (filters.view === 'calendar') {
+    const { year, month } = calendarMonth(filters);
+    const days = await loadCalendar(ctx, year, month);
+    content = (
+      <DashboardCalendar
+        days={days}
+        year={year}
+        month={month}
+        filters={filters}
+        company={companyParam}
+        t={t}
+        locale={locale}
+        currency={currency}
+      />
+    );
+  } else {
+    const cards = await loadCards(ctx, layoutCards);
+    content = (
+      <DashboardCards
+        cards={cards}
+        layout={layout}
+        t={t}
+        currency={currency}
+        edit={filters.edit}
+        controlLabels={customizerLabels}
+      />
+    );
+  }
 
   return (
     <>
-      {/* §Attention Required — what a human must act on, before any metric. */}
-      {attention.length > 0 ? (
-        <Card className="mb-6">
-          <CardHeaderRow title={t.dashboard.attentionTitle} hint={t.dashboard.attentionHint} />
-          <CardBody>
-            <div className="flex flex-wrap gap-2">
-              {attention.map((item) => (
-                <Link
-                  key={item.key}
-                  href={item.href as Route}
-                  className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm transition-colors hover:bg-surface-muted"
-                >
-                  <AlertTriangle
-                    className={item.tone === 'danger' ? 'size-4 text-danger' : 'size-4 text-warning'}
-                    aria-hidden
-                  />
-                  <span className="text-ink">{t.dashboard.attention[item.key]}</span>
-                  <Badge tone={item.tone}>{item.count}</Badge>
-                </Link>
-              ))}
-            </div>
-          </CardBody>
-        </Card>
-      ) : null}
+      <DashboardFilterBar
+        filters={filters}
+        dimensions={dimensions}
+        company={companyParam}
+        labels={{
+          dateRange: labels.dateRange,
+          from: labels.from,
+          to: labels.to,
+          basis: labels.basis,
+          basisHint: labels.basisHint,
+          filters: labels.filters,
+          apply: labels.apply,
+          clear: labels.clear,
+          all: labels.all,
+          presets: labels.presets,
+          bases: labels.bases,
+        }}
+      />
 
-      {/* §Fulfillment Module */}
-      {fulfillment ? (
-        <section className="mb-6">
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-ink">
-            <Truck className="size-4 text-brand" aria-hidden />
-            {t.dashboard.fulfillmentModule}
-          </h2>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-lg bg-surface-muted p-1">
+          <Link
+            href={dashboardHref(filters, { view: null }, companyParam) as Route}
+            className={tab(filters.view === 'cards')}
+          >
+            <LayoutGrid className="size-4" aria-hidden />
+            {labels.views.cards}
+          </Link>
+          <Link
+            href={dashboardHref(filters, { view: 'calendar', edit: null }, companyParam) as Route}
+            className={tab(filters.view === 'calendar')}
+          >
+            <CalendarDays className="size-4" aria-hidden />
+            {labels.views.calendar}
+          </Link>
+        </div>
 
-          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <StatTile label={t.dashboard.ordersReceived} value={fulfillment.received} tone="brand" />
-            <StatTile label={t.dashboard.pendingFulfillment} value={fulfillment.pendingFulfillment} tone="warning" />
-            <StatTile label={t.dashboard.picking} value={fulfillment.picking} tone="info" />
-            <StatTile label={t.dashboard.readyToShip} value={fulfillment.readyToShip} tone="info" />
-            <StatTile label={t.dashboard.shipped} value={fulfillment.shipped} tone="neutral" />
-
-            <StatTile label={t.dashboard.delivered} value={fulfillment.delivered} tone="success" />
-            <StatTile label={t.dashboard.cancelled} value={fulfillment.cancelled} tone="danger" />
-            <StatTile label={t.dashboard.returned} value={fulfillment.returned} tone="danger" />
-            <StatTile
-              label={t.dashboard.delayedOrders}
-              value={fulfillment.delayed}
-              tone={fulfillment.delayed > 0 ? 'danger' : 'neutral'}
-            />
-            <StatTile
-              label={t.dashboard.avgProcessing}
-              value={fulfillment.avgProcessingHours != null ? `${fulfillment.avgProcessingHours}h` : '—'}
-              tone="info"
-            />
+        {filters.view === 'cards' ? (
+          <div className="ms-auto flex flex-wrap items-center gap-2">
+            {filters.edit ? (
+              <DashboardCustomizer
+                layout={layout}
+                offered={offered}
+                categories={categories}
+                labels={customizerLabels}
+              />
+            ) : null}
+            <Link
+              href={dashboardHref(filters, { edit: filters.edit ? null : '1' }, companyParam) as Route}
+              className="inline-flex items-center gap-2 rounded-lg border border-border px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-muted"
+            >
+              {filters.edit ? <Check className="size-4" aria-hidden /> : <Pencil className="size-4" aria-hidden />}
+              {filters.edit ? labels.doneCustomizing : labels.customize}
+            </Link>
           </div>
+        ) : null}
+      </div>
 
-          {fulfillment.fulfillmentRate != null ? (
-            <Card className="mt-3">
-              <CardBody>
-                <Meter
-                  value={fulfillment.fulfillmentRate}
-                  label={`${t.dashboard.fulfillmentRate} — ${fulfillment.fulfillmentRate}%`}
-                  tone={
-                    fulfillment.fulfillmentRate >= 90
-                      ? 'success'
-                      : fulfillment.fulfillmentRate >= 70
-                        ? 'warning'
-                        : 'danger'
-                  }
-                />
-              </CardBody>
-            </Card>
-          ) : null}
-        </section>
-      ) : null}
-
-      {/* §E-Commerce Management Module */}
-      {ecommerce ? (
-        <section className="mb-6">
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-ink">
-            <Store className="size-4 text-brand" aria-hidden />
-            {t.dashboard.ecommerceModule}
-          </h2>
-
-          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <StatTile label={t.dashboard.ordersToday} value={ecommerce.ordersToday} tone="brand" />
-            <StatTile
-              label={t.dashboard.salesToday}
-              value={Math.round(ecommerce.salesToday)}
-              hint={currency}
-              tone="success"
-            />
-            <StatTile
-              label={t.dashboard.salesMtd}
-              value={Math.round(ecommerce.salesMtd)}
-              hint={currency}
-              tone="success"
-            />
-            <StatTile
-              label={t.dashboard.averageOrderValue}
-              value={ecommerce.averageOrderValue != null ? Math.round(ecommerce.averageOrderValue) : '—'}
-              hint={currency}
-              tone="info"
-            />
-            <StatTile label={t.dashboard.pendingOrders} value={ecommerce.pending} tone="warning" />
-
-            <StatTile label={t.dashboard.cancelled} value={ecommerce.cancelled} tone="danger" />
-            <StatTile label={t.dashboard.returned} value={ecommerce.returned} tone="danger" />
-            <StatTile
-              label={t.dashboard.lowStock}
-              value={ecommerce.lowStock}
-              tone={ecommerce.lowStock > 0 ? 'warning' : 'neutral'}
-            />
-            <StatTile
-              label={t.dashboard.outOfStock}
-              value={ecommerce.outOfStock}
-              tone={ecommerce.outOfStock > 0 ? 'danger' : 'neutral'}
-            />
-            <StatTile
-              label={t.dashboard.connectedStores}
-              value={`${ecommerce.storesConnected}`}
-              hint={
-                ecommerce.storesWithSyncError > 0
-                  ? `${ecommerce.storesWithSyncError} ${t.dashboard.syncErrorsShort}`
-                  : undefined
-              }
-              tone={ecommerce.storesWithSyncError > 0 ? 'danger' : 'success'}
-            />
-          </div>
-
-          <div className="mt-3 grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeaderRow title={t.dashboard.ordersBySource} hint={t.dashboard.todayHint} />
-              {ecommerce.byStore.length === 0 ? (
-                <EmptyState title={t.common.noResults} />
-              ) : (
-                <Table>
-                  <thead>
-                    <tr>
-                      <Th>{t.nav.stores}</Th>
-                      <Th className="text-end">{t.orders.title}</Th>
-                      <Th className="text-end">{t.dashboard.salesToday}</Th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ecommerce.byStore.map((row) => (
-                      <Tr key={row.store}>
-                        <Td>{row.store}</Td>
-                        <Td className="tnum text-end">{row.orders}</Td>
-                        <Td className="tnum text-end">{Math.round(row.sales)}</Td>
-                      </Tr>
-                    ))}
-                  </tbody>
-                </Table>
-              )}
-            </Card>
-
-            <Card>
-              <CardHeaderRow title={t.dashboard.topProducts} />
-              {ecommerce.topProducts.length === 0 ? (
-                <EmptyState title={t.common.noResults} />
-              ) : (
-                <Table>
-                  <thead>
-                    <tr>
-                      <Th>{t.products.sku}</Th>
-                      <Th className="text-end">{t.dashboard.unitsSold}</Th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ecommerce.topProducts.map((row) => (
-                      <Tr key={row.sku}>
-                        <Td className="tnum" dir="ltr">
-                          <Package className="me-2 inline size-3.5 text-ink-subtle" aria-hidden />
-                          {row.sku}
-                        </Td>
-                        <Td className="tnum text-end">{row.units}</Td>
-                      </Tr>
-                    ))}
-                  </tbody>
-                </Table>
-              )}
-            </Card>
-          </div>
-        </section>
-      ) : null}
-
-      {/* §Order Funnel */}
-      {funnel.length > 0 && funnelTop > 0 ? (
-        <Card>
-          <CardHeaderRow title={t.dashboard.funnelTitle} hint={t.dashboard.funnelHint} />
-          <CardBody>
-            <div className="space-y-3">
-              {funnel.map((stage) => (
-                <Meter
-                  key={stage.key}
-                  value={stage.count}
-                  max={funnelTop}
-                  label={`${t.dashboard.funnel[stage.key]} — ${stage.count}`}
-                  tone={stage.key === 'returned' ? 'danger' : 'brand'}
-                />
-              ))}
-            </div>
-          </CardBody>
-        </Card>
-      ) : null}
-
-      {!fulfillment && !ecommerce ? (
-        <Notice tone="info" title={t.dashboard.noModulesTitle}>
-          {t.dashboard.noModulesBody}
-        </Notice>
-      ) : null}
+      {content}
     </>
   );
+}
+
+/** Choices for each dimension filter, scoped to the company being viewed. */
+async function loadDimensionOptions(
+  companyId: string,
+  t: Dictionary,
+  locale: 'en' | 'ar',
+): Promise<DimensionOption[]> {
+  const supabase = await createServerSupabase();
+  const labels = t.dashboardBuilder.dims;
+
+  const [merchants, stores, warehouses, couriers, governorates, users] = await Promise.all([
+    supabase.from('merchants').select('id, name').eq('company_id', companyId).is('archived_at', null).order('name'),
+    supabase.from('stores').select('id, name').eq('company_id', companyId).is('archived_at', null).order('name'),
+    supabase.from('warehouses').select('id, name').eq('company_id', companyId).is('archived_at', null).order('name'),
+    supabase.from('couriers').select('id, name').eq('company_id', companyId).is('archived_at', null).order('name'),
+    supabase
+      .from('governorates')
+      .select('code, name_en, name_ar, sort_order')
+      .or(`company_id.is.null,company_id.eq.${companyId}`)
+      .eq('is_active', true)
+      .order('sort_order'),
+    supabase
+      .from('app_users')
+      .select('id, full_name')
+      .eq('company_id', companyId)
+      .is('archived_at', null)
+      .order('full_name')
+      .limit(300),
+  ]);
+
+  const rows = (result: { data: unknown }) => (result.data ?? []) as { id: string; name: string }[];
+
+  const all: DimensionOption[] = [
+    { key: 'merchant', label: labels.merchant, options: rows(merchants).map((r) => ({ value: r.id, label: r.name })) },
+    { key: 'store', label: labels.store, options: rows(stores).map((r) => ({ value: r.id, label: r.name })) },
+    {
+      key: 'source',
+      label: labels.source,
+      options: ORDER_SOURCES.map((value) => ({ value, label: t.orderSource[value] ?? value })),
+    },
+    { key: 'warehouse', label: labels.warehouse, options: rows(warehouses).map((r) => ({ value: r.id, label: r.name })) },
+    { key: 'courier', label: labels.courier, options: rows(couriers).map((r) => ({ value: r.id, label: r.name })) },
+    {
+      key: 'governorate',
+      label: labels.governorate,
+      options: ((governorates.data ?? []) as { code: string; name_en: string; name_ar: string }[]).map((r) => ({
+        value: r.code,
+        label: locale === 'ar' ? r.name_ar : r.name_en,
+      })),
+    },
+    {
+      key: 'assignee',
+      label: labels.assignee,
+      options: ((users.data ?? []) as { id: string; full_name: string }[]).map((r) => ({ value: r.id, label: r.full_name })),
+    },
+    {
+      key: 'payment',
+      label: labels.payment,
+      options: PAYMENT_METHODS.map((value) => ({ value, label: t.paymentMethod[value] ?? value })),
+    },
+    {
+      key: 'payment_status',
+      label: labels.payment_status,
+      options: PAYMENT_STATUSES.map((value) => ({ value, label: t.paymentStatus[value] ?? value })),
+    },
+  ];
+
+  // A filter with nothing to choose (no couriers set up, no read access) is noise.
+  return all.filter((dimension) => dimension.options.length > 0);
 }

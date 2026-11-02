@@ -26,8 +26,8 @@ import {
 import { Donut, RankedBars, Sparkline, StatusBars, type DonutSlice } from '@/components/ui/charts';
 import { DateTime } from '@/components/status-badge';
 import { buildSyncMetrics, syncWindowStart } from '@/lib/metrics';
-import { loadCompanyDashboard } from '@/lib/dashboard';
-import { CompanyDashboardView } from './company-dashboard';
+import { parseDashboardFilters } from '@/lib/dashboard-filters';
+import { CompanyDashboard } from './company-dashboard';
 
 const WINDOW_DAYS = 14;
 
@@ -45,26 +45,30 @@ const WINDOW_DAYS = 14;
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ company?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await requireSession();
-  const { company: companyParam } = await searchParams;
+  const params = await searchParams;
+  const companyParam = typeof params.company === 'string' ? params.company : undefined;
+  const filters = parseDashboardFilters(params);
   const t = await getDictionary();
   const locale = await getLocale();
   const supabase = await createServerSupabase();
 
   if (session.profile.company_id) {
-    const data = await loadCompanyDashboard(session);
-
     return (
       <>
         <PageHeader
           title={t.dashboard.overview}
           subtitle={`${session.company?.name_en ?? t.app.tagline} · ${session.profile.full_name}`}
         />
-        <CompanyDashboardView
-          data={data}
+        <CompanyDashboard
+          session={session}
+          companyId={session.profile.company_id}
+          filters={filters}
+          companyParam={null}
           t={t}
+          locale={locale}
           currency={session.company?.base_currency ?? 'EGP'}
         />
       </>
@@ -114,8 +118,6 @@ export default async function DashboardPage({
     ) : null;
 
   if (viewing) {
-    const data = await loadCompanyDashboard(session, viewing.id);
-
     return (
       <>
         <PageHeader
@@ -123,7 +125,15 @@ export default async function DashboardPage({
           subtitle={`${t.dashboard.viewingAs} ${companyName(viewing)}`}
         />
         {companyPicker}
-        <CompanyDashboardView data={data} t={t} currency={viewing.base_currency ?? 'EGP'} />
+        <CompanyDashboard
+          session={session}
+          companyId={viewing.id}
+          filters={filters}
+          companyParam={viewing.id}
+          t={t}
+          locale={locale}
+          currency={viewing.base_currency ?? 'EGP'}
+        />
       </>
     );
   }
