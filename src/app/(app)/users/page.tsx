@@ -1,9 +1,11 @@
 import { requirePermission, can, applyFieldPolicy } from '@/lib/auth/session';
 import { getDictionary, getLocale } from '@/i18n/server';
 import { createServerSupabase } from '@/lib/supabase/server';
+import { Workflow } from 'lucide-react';
 import {
   Avatar,
   Badge,
+  ButtonLink,
   Card,
   EmptyState,
   PageHeader,
@@ -67,7 +69,7 @@ export default async function UsersPage({
   query = query.eq('user_type', activeTab);
   query = archived ? query.not('archived_at', 'is', null) : query.is('archived_at', null);
 
-  const [{ data: users }, { data: departments }, { data: teams }, { data: merchants }, { data: roles }, companiesResult] =
+  const [{ data: users }, { data: departments }, { data: teams }, { data: merchants }, { data: roles }, companiesResult, { data: managerRows }] =
     await Promise.all([
       query,
       supabase.from('departments').select('id, name_en, name_ar').is('archived_at', null).order('name_en'),
@@ -84,6 +86,15 @@ export default async function UsersPage({
       session.profile.company_id
         ? Promise.resolve({ data: null })
         : supabase.from('companies').select('id, name_en, name_ar').is('archived_at', null).order('name_en'),
+      // Managers come from every active company user, not just the rows on this
+      // tab or matching this search — otherwise the right manager is often missing.
+      supabase
+        .from('app_users')
+        .select('id, full_name, company_id')
+        .is('archived_at', null)
+        .eq('user_type', 'company')
+        .eq('is_platform_admin', false)
+        .order('full_name'),
     ]);
 
   // One count per tab. Head-only queries, and RLS already restricts them to what
@@ -111,7 +122,7 @@ export default async function UsersPage({
     id: role.id,
     name: locale === 'ar' ? role.name_ar : role.name_en,
   }));
-  const managerOptions = (users ?? []).map((u) => ({ id: u.id, name: u.full_name }));
+  const managerOptions = (managerRows ?? []).map((u) => ({ id: u.id, name: u.full_name, company_id: u.company_id }));
   const companyOptions = (companiesResult.data ?? []).map((c) => ({
     id: c.id,
     name: locale === 'ar' ? c.name_ar : c.name_en,
@@ -128,17 +139,23 @@ export default async function UsersPage({
         title={t.users.title}
         subtitle={t.users.subtitle}
         actions={
-          canCreate ? (
-            <UserForm
-              departments={departmentOptions}
-              teams={teamOptions}
-              managers={managerOptions}
-              merchants={merchantOptions}
-              roles={roleOptions}
-              canAssignRoles={canAssignRoles}
-              companies={session.profile.company_id ? undefined : companyOptions}
-            />
-          ) : null
+          <>
+            <ButtonLink href="/users/hierarchy" variant="secondary">
+              <Workflow className="size-4" aria-hidden />
+              {t.hierarchy.open}
+            </ButtonLink>
+            {canCreate ? (
+              <UserForm
+                departments={departmentOptions}
+                teams={teamOptions}
+                managers={managerOptions}
+                merchants={merchantOptions}
+                roles={roleOptions}
+                canAssignRoles={canAssignRoles}
+                companies={session.profile.company_id ? undefined : companyOptions}
+              />
+            ) : null}
+          </>
         }
       />
 
@@ -279,7 +296,7 @@ export default async function UsersPage({
                               user={user}
                               departments={departmentOptions}
                               teams={teamOptions}
-                              managers={managerOptions.filter((m) => m.id !== user.id)}
+                              managers={managerOptions.filter((m) => m.id !== user.id && m.company_id === user.company_id)}
                               merchants={merchantOptions}
                               roles={roleOptions}
                               assignedRoles={assignedRoleIds}

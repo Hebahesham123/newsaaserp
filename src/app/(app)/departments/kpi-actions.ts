@@ -23,6 +23,7 @@ import {
 
 const FREQUENCIES = ['daily', 'weekly', 'monthly', 'quarterly'] as const;
 const DIRECTIONS = ['higher_is_better', 'lower_is_better'] as const;
+const SUBJECTS = ['department', 'team', 'user', 'role'] as const;
 type KpiSubjectName = 'department' | 'team' | 'user' | 'role';
 
 const definitionSchema = z.object({
@@ -41,6 +42,9 @@ const definitionSchema = z.object({
   default_target: z.string().trim().optional(),
   description: z.string().trim().max(1000).optional(),
   sort_order: z.string().trim().optional(),
+  // 0034 — both optional so the department KPI tab's form keeps working.
+  weight: z.string().trim().optional(),
+  default_subject: z.enum(SUBJECTS).optional(),
 });
 
 export async function saveKpiDefinition(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -72,6 +76,8 @@ export async function saveKpiDefinition(_prev: ActionState, formData: FormData):
     description: nullIfBlank(parsed.data.description),
     sort_order: numberOrNull(parsed.data.sort_order) ?? 0,
     is_active: checkbox(formData, 'is_active'),
+    ...(parsed.data.weight ? { weight: Math.max(0.01, numberOrNull(parsed.data.weight) ?? 1) } : {}),
+    ...(parsed.data.default_subject ? { default_subject: parsed.data.default_subject } : {}),
   };
 
   const id = String(formData.get('id') ?? '');
@@ -93,6 +99,7 @@ export async function saveKpiDefinition(_prev: ActionState, formData: FormData):
   }
 
   revalidatePath(`/departments/${department.id}`);
+  revalidatePath('/kpis');
   return { ok: true, message: id ? 'KPI updated' : 'KPI created' };
 }
 
@@ -185,6 +192,7 @@ export async function saveKpiEntry(_prev: ActionState, formData: FormData): Prom
   }
 
   revalidatePath(`/departments/${definition.department_id}`);
+  revalidatePath('/kpis');
   return { ok: true, message: id ? 'Result updated' : 'Result recorded' };
 }
 
@@ -200,5 +208,37 @@ export async function deleteKpiDefinition(_prev: ActionState, formData: FormData
   if (error) return describeDbError(error);
 
   revalidatePath(`/departments/${departmentId}`);
+  revalidatePath('/kpis');
   return { ok: true, message: 'KPI removed' };
+}
+
+/**
+ * Archive rather than delete once a KPI has history: removing the definition
+ * would cascade away every recorded period with it.
+ */
+export async function archiveKpiDefinition(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const session = await requirePermission('kpi.manage');
+
+  const id = String(formData.get('id') ?? '');
+  if (!id) return { error: 'Missing KPI id.' };
+  const restore = formData.get('restore') === '1';
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase
+    .from('kpi_definitions')
+    .update(
+      restore
+        ? { archived_at: null, archived_by: null, is_active: true, updated_by: session.profile.id }
+        : {
+            archived_at: new Date().toISOString(),
+            archived_by: session.profile.id,
+            is_active: false,
+            updated_by: session.profile.id,
+          },
+    )
+    .eq('id', id);
+  if (error) return describeDbError(error);
+
+  revalidatePath('/kpis');
+  return { ok: true, message: restore ? 'KPI restored' : 'KPI archived' };
 }
