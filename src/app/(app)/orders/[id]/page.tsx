@@ -33,6 +33,7 @@ import {
 } from '@/components/status-badge';
 import { ActionButton } from '@/components/form/action-button';
 import { OrderForm } from '../order-form';
+import { OrderTicketsCard } from '../../tickets/order-tickets-card';
 import {
   AssignForm,
   CallForm,
@@ -401,6 +402,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         {/* Order workspace                                                  */}
         {/* ================================================================ */}
         <div className="grid gap-4 lg:col-span-2">
+          <OrderTicketsCard orderId={order.id} orderNumber={order.order_number} />
+
           <Card>
             <CardHeaderRow title={t.common.details} />
             <CardBody>
