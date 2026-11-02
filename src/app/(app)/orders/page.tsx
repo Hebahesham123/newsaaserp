@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { Route } from 'next';
+import { ArrowDown, ArrowUp, Plus, Upload } from 'lucide-react';
 import { requirePermission, can } from '@/lib/auth/session';
 import { getDictionary, getLocale } from '@/i18n/server';
 import { createServerSupabase } from '@/lib/supabase/server';
@@ -22,136 +23,182 @@ import {
   OrderStatusBadge,
   RiskBadge,
 } from '@/components/status-badge';
-import { searchTerm } from '@/lib/filters';
+import { cn } from '@/lib/utils';
 import {
   allowedOrderColumns,
   visibleOrderColumns,
   selectForColumns,
+  serializeSort,
   type OrderColumn,
 } from '@/lib/orders/columns';
 import {
   allowedFilterFields,
-  applyFilters,
-  parseFilters,
+  filterEmbeds,
   serializeFilter,
-  dateRangeFilter,
-  resolvePreset,
   OPERATORS_BY_TYPE,
   DATE_PRESETS,
-  type ActiveFilter,
-  type DatePreset,
 } from '@/lib/orders/filters';
+import {
+  narrowOrders,
+  readListState,
+  toStoredView,
+  viewHref,
+  PAGE_SIZE,
+} from '@/lib/orders/list-state';
 import { loadOrderSummary } from '@/lib/orders/summary';
 import { OrderFilterBar, type ClientFilterField, type ClientChip } from './filter-bar';
-import { ColumnPicker } from './column-picker';
-import { OrderSelectionForm, CopyOrderNumber, RowCheckbox, type BulkOption } from './order-selection';
-import { OrderForm } from './order-form';
+import { DateRangePicker } from './date-range';
+import { ViewsMenu, SaveViewButton, SaveAsNewViewButton, type ClientView } from './saved-views';
+import { OrdersMoreMenu } from './more-menu';
+import { ExportWizard } from './export-wizard';
+import { OrderSelectionForm, CopyOrderNumber, RowCheckbox, type BulkMenu } from './order-selection';
+import { RaiseTicketButton } from '../tickets/raise-ticket-dialog';
 
-const PAGE_SIZE = 25;
+type Params = {
+  q?: string;
+  f?: string | string[];
+  preset?: string;
+  from?: string;
+  to?: string;
+  dateField?: string;
+  sort?: string;
+  view?: string;
+  page?: string;
+  archived?: string;
+};
 
 /**
  * §Order Listing Page.
  *
- * Assembled in the order the brief lays out: summary cards, then search and
- * filters, then selection, then the table itself. Every decision that depends
- * on who is looking — which cards, which columns, which filters, which bulk
- * actions — is made here on the server, so the browser is never sent a choice
- * the viewer is not allowed to make.
+ * Assembled in the order the brief lays out: summary cards, then saved views,
+ * search, the filter builder and date range, then selection, then the table.
+ * Every decision that depends on who is looking — which cards, columns,
+ * filters, views, bulk actions and export columns — is made here on the
+ * server, so the browser is never sent a choice the viewer may not make.
+ *
+ * All list state is in the URL (see `lib/orders/list-state.ts`), which is what
+ * lets a saved view be a link and the export reproduce exactly this list.
  */
-export default async function OrdersPage({
-  searchParams,
-}: {
-  searchParams: Promise<{
-    q?: string;
-    f?: string | string[];
-    preset?: string;
-    from?: string;
-    to?: string;
-    dateField?: string;
-    page?: string;
-    archived?: string;
-  }>;
-}) {
+export default async function OrdersPage({ searchParams }: { searchParams: Promise<Params> }) {
   const session = await requirePermission('orders.view');
+  const canRaiseTicket = can(session, 'tickets.create');
   const params = await searchParams;
   const t = await getDictionary();
   const locale = await getLocale();
   const supabase = await createServerSupabase();
 
   const companyId = session.profile.company_id;
+  const scoped = <T,>(query: T): T =>
+    companyId ? ((query as unknown as { eq: (c: string, v: string) => T }).eq('company_id', companyId)) : query;
 
-  /* --- what this person may see ----------------------------------------- */
+  /* --- preference and saved views (§6, §8) -------------------------------- */
 
-  // The preference table arrives with migration 0029. Until it is applied the
-  // query errors, and the screen should fall back to its defaults rather than
-  // refuse to render.
-  const { data: preference } = await supabase
-    .from('user_table_preferences')
-    .select('columns')
-    .eq('user_id', session.profile.id)
-    .eq('screen', 'orders')
-    .maybeSingle();
+  const [{ data: preference }, { data: viewRows }] = await Promise.all([
+    supabase
+      .from('user_table_preferences')
+      .select('columns, density')
+      .eq('user_id', session.profile.id)
+      .eq('screen', 'orders')
+      .maybeSingle(),
+    supabase
+      .from('saved_filters')
+      .select('id, name, user_id, is_shared, filters, columns, sort, date_range')
+      .eq('scope', 'orders')
+      .order('name'),
+  ]);
+
+  const views = (viewRows ?? []).map(toStoredView);
+  const activeView = params.view ? (views.find((view) => view.id === params.view) ?? null) : null;
 
   const allowedColumns = allowedOrderColumns(session);
-  const columns = visibleOrderColumns(session, preference?.columns as string[] | undefined);
+  // An open view brings its own columns; otherwise the person's own layout.
+  const columns = visibleOrderColumns(
+    session,
+    activeView && activeView.columns.length > 0
+      ? activeView.columns
+      : (preference?.columns as string[] | undefined),
+  );
+  const density = preference?.density === 'compact' ? 'compact' : 'comfortable';
 
-  /* --- filters (§7) and the date range (§11) ------------------------------ */
+  /* --- filters (§7), date range (§11), sort ------------------------------- */
 
-  const filters: ActiveFilter[] = parseFilters(params.f, session);
-
-  const dateFieldKey = params.dateField ?? 'order_date';
-  const range = params.preset
-    ? DATE_PRESETS.includes(params.preset as DatePreset)
-      ? resolvePreset(params.preset as DatePreset)
-      : null
-    : params.from && params.to
-      ? { from: params.from, to: params.to }
-      : null;
-
-  const rangeFilter = range ? dateRangeFilter(dateFieldKey, range.from, range.to) : null;
-  const effective = rangeFilter ? [...filters, rangeFilter] : filters;
+  const state = readListState(params, session);
 
   /* --- the query ---------------------------------------------------------- */
 
-  const from = Math.max(Number(params.page ?? 1), 1);
-  const offset = (from - 1) * PAGE_SIZE;
+  const page = Math.max(Number(params.page ?? 1) || 1, 1);
+  const offset = (page - 1) * PAGE_SIZE;
 
-  let query = supabase
-    .from('orders')
-    .select(selectForColumns(columns), { count: 'exact' })
-    .order('order_date', { ascending: false })
-    .range(offset, offset + PAGE_SIZE - 1);
+  const select = [selectForColumns(columns), ...filterEmbeds(state.effective)].join(', ');
+  const query = narrowOrders(
+    supabase.from('orders').select(select, { count: 'exact' }),
+    state,
+    companyId,
+  ).range(offset, offset + PAGE_SIZE - 1);
 
-  if (companyId) query = query.eq('company_id', companyId);
+  const fieldAllowed = new Set(allowedFilterFields(session).map((field) => field.key));
 
-  const term = searchTerm(params.q);
-  if (term) {
-    query = query.or(
-      `order_number.ilike.%${term}%,customer_name.ilike.%${term}%,customer_phone.ilike.%${term}%,external_order_number.ilike.%${term}%`,
-    );
-  }
-
-  query = params.archived
-    ? query.not('archived_at', 'is', null)
-    : query.is('archived_at', null);
-
-  query = applyFilters(query, effective);
-
-  const [{ data: orders, count }, summary, { data: assignees }] = await Promise.all([
+  const [
+    { data: orders, count },
+    summary,
+    { data: assignees },
+    { data: stores },
+    { data: merchants },
+    { data: warehouses },
+    { data: affiliates },
+    { data: couriers },
+    { data: reasons },
+  ] = await Promise.all([
     query,
     loadOrderSummary(session, companyId),
-    supabase
-      .from('app_users')
-      .select('id, full_name')
-      .eq('status', 'active')
-      .is('archived_at', null)
-      .order('full_name')
-      .limit(200),
+    scoped(
+      supabase
+        .from('app_users')
+        .select('id, full_name')
+        .eq('status', 'active')
+        .is('archived_at', null)
+        .order('full_name')
+        .limit(300),
+    ),
+    scoped(supabase.from('stores').select('id, name').is('archived_at', null).order('name').limit(300)),
+    fieldAllowed.has('merchant')
+      ? scoped(supabase.from('merchants').select('id, name').is('archived_at', null).order('name').limit(300))
+      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    fieldAllowed.has('warehouse')
+      ? scoped(supabase.from('warehouses').select('id, name').is('archived_at', null).order('name').limit(300))
+      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    fieldAllowed.has('affiliate')
+      ? scoped(supabase.from('affiliates').select('id, name').order('name').limit(300))
+      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    fieldAllowed.has('shipping_company')
+      ? scoped(supabase.from('couriers').select('id, name').is('archived_at', null).order('name').limit(100))
+      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    can(session, 'orders.cancel')
+      ? scoped(
+          supabase
+            .from('cancellation_reasons')
+            .select('id, name_en, name_ar, requires_note')
+            .eq('is_active', true)
+            .order('sort_order'),
+        )
+      : Promise.resolve({ data: [] as { id: string; name_en: string; name_ar: string; requires_note: boolean }[] }),
   ]);
 
   const rows = (orders ?? []) as unknown as Record<string, unknown>[];
 
   /* --- what to hand the client components -------------------------------- */
+
+  // Options for fields whose values are this company's records.
+  const named = (list: { id: string; name: string }[] | null) =>
+    (list ?? []).map((row) => ({ value: row.id, label: row.name }));
+  const dynamicOptions: Record<string, { value: string; label: string }[]> = {
+    store: named(stores),
+    merchant: named(merchants),
+    warehouse: named(warehouses),
+    affiliate: named(affiliates),
+    shipping_company: named(couriers),
+    assigned_to: (assignees ?? []).map((user) => ({ value: user.id, label: user.full_name })),
+  };
 
   const clientFields: ClientFilterField[] = allowedFilterFields(session).map((field) => ({
     key: field.key,
@@ -162,48 +209,61 @@ export default async function OrdersPage({
       value: operator,
       label: t.filterOperator[operator],
     })),
-    options: field.options?.map((value) => ({
-      value,
-      label: field.optionLabel ? field.optionLabel(value, t) : value,
-    })),
+    options: field.dynamic
+      ? dynamicOptions[field.key]
+      : field.options?.map((value) => ({
+          value,
+          label: field.optionLabel ? field.optionLabel(value, t) : value,
+        })),
   }));
 
-  const chips: ClientChip[] = effective.map((filter) => ({
+  const optionLabel = (fieldKey: string, value: string) =>
+    clientFields.find((field) => field.key === fieldKey)?.options?.find((option) => option.value === value)
+      ?.label ?? value;
+
+  // The date range has its own control, so it is not repeated as a chip.
+  const chips: ClientChip[] = state.filters.map((filter) => ({
     raw: serializeFilter(filter),
+    fieldKey: filter.field.key,
     label: `${filter.field.label(t)} ${t.filterOperator[filter.operator]} ${
-      filter.values
-        .map((value) =>
-          filter.field.optionLabel ? filter.field.optionLabel(value, t) : value,
-        )
-        .join(' – ') || '—'
-    }`,
+      filter.values.map((value) => optionLabel(filter.field.key, value)).join(filter.operator === 'between' ? ' – ' : ', ') ||
+      ''
+    }`.trim(),
   }));
 
-  const bulkOptions: BulkOption[] = [
-    ...(can(session, 'orders.assign')
-      ? [{ value: 'assign', label: t.orders.assign, needsAssignee: true }]
-      : []),
-    ...(can(session, 'orders.confirm')
-      ? [{ value: 'confirmed', label: t.orders.confirm }]
-      : []),
-    ...(can(session, 'orders.cancel')
-      ? [{ value: 'cancelled', label: t.orders.cancel, danger: true }]
-      : []),
-    ...(can(session, 'orders.release')
-      ? [{ value: 'ready_for_warehouse', label: t.orders.release }]
-      : []),
-    ...(can(session, 'orders.edit') ? [{ value: 'tag', label: t.orders.tags, needsTag: true }] : []),
-    ...(can(session, 'orders.archive')
-      ? [{ value: 'archive', label: t.common.archive, danger: true }]
-      : []),
-  ];
+  const clientViews: ClientView[] = views.map((view) => ({
+    id: view.id,
+    name: view.name,
+    href: viewHref(view),
+    isShared: view.isShared,
+    isMine: view.userId === session.profile.id,
+  }));
+  const activeClientView = clientViews.find((view) => view.id === activeView?.id) ?? null;
+  const canShareViews = can(session, 'orders.views.share');
+  const canSaveViews = Boolean(companyId);
+  const columnKeys = columns.map((column) => column.key as string);
 
-  const exportHref = (() => {
-    const search = new URLSearchParams();
-    if (params.q) search.set('q', params.q);
-    for (const filter of effective) search.append('f', serializeFilter(filter));
-    return `/orders/export${search.toString() ? `?${search}` : ''}`;
-  })();
+  const bulkMenu: BulkMenu = {
+    canAssign: can(session, 'orders.assign'),
+    statuses: [
+      ...(can(session, 'orders.confirm') ? [{ value: 'confirmed', label: t.orderStatus.confirmed }] : []),
+      ...(can(session, 'orders.release')
+        ? [{ value: 'ready_for_warehouse', label: t.orderStatus.ready_for_warehouse }]
+        : []),
+      ...(can(session, 'orders.cancel')
+        ? [{ value: 'cancelled', label: t.orderStatus.cancelled, danger: true }]
+        : []),
+    ],
+    queues: can(session, 'orders.assign')
+      ? (['pending_review', 'pending_assignment', 'callback'] as const).map((value) => ({
+          value,
+          label: t.orderStatus[value],
+        }))
+      : [],
+    canTag: can(session, 'orders.edit'),
+    canExport: can(session, 'orders.export'),
+    canArchive: can(session, 'orders.archive'),
+  };
 
   const cardHref = (cardFilters: string[]) => {
     const search = new URLSearchParams();
@@ -211,16 +271,32 @@ export default async function OrdersPage({
     return `/orders${search.toString() ? `?${search}` : ''}` as Route;
   };
 
-  const totalPages = Math.max(Math.ceil((count ?? 0) / PAGE_SIZE), 1);
-  const pageHref = (page: number) => {
+  /** The current URL with some keys changed — paging and sorting keep everything else. */
+  const hrefWith = (changes: Record<string, string | null>) => {
     const search = new URLSearchParams();
-    if (params.q) search.set('q', params.q);
-    for (const filter of filters) search.append('f', serializeFilter(filter));
-    if (params.preset) search.set('preset', params.preset);
-    if (params.dateField) search.set('dateField', params.dateField);
-    if (page > 1) search.set('page', String(page));
+    for (const [key, value] of Object.entries(params)) {
+      if (Array.isArray(value)) for (const entry of value) search.append(key, entry);
+      else if (typeof value === 'string' && value) search.set(key, value);
+    }
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) search.delete(key);
+      else search.set(key, value);
+    }
     return `/orders${search.toString() ? `?${search}` : ''}` as Route;
   };
+
+  const sortHref = (column: OrderColumn) => {
+    const ascending = state.sort.key === column.key ? !state.sort.ascending : false;
+    return hrefWith({
+      sort: serializeSort({ key: column.key, column: column.sortBy!, ascending }),
+      page: null,
+    });
+  };
+
+  const totalPages = Math.max(Math.ceil((count ?? 0) / PAGE_SIZE), 1);
+  const pageHref = (target: number) => hrefWith({ page: target > 1 ? String(target) : null });
+
+  const L = t.ordersList;
 
   return (
     <>
@@ -233,7 +309,18 @@ export default async function OrdersPage({
               {t.orders.confirmationTitle}
             </ButtonLink>
 
-            {can(session, 'orders.create') ? <OrderForm merchants={[]} stores={[]} /> : null}
+            {can(session, 'orders.import') ? (
+              <ButtonLink href="/orders/import" variant="secondary">
+                <Upload className="size-4" />
+                {t.orderImport.title}
+              </ButtonLink>
+            ) : null}
+            {can(session, 'orders.create') ? (
+              <ButtonLink href="/orders/new" variant="primary">
+                <Plus className="size-4" />
+                {t.orderEntry.title}
+              </ButtonLink>
+            ) : null}
           </>
         }
       />
@@ -271,53 +358,111 @@ export default async function OrdersPage({
       <OrderFilterBar
         fields={clientFields}
         chips={chips}
-        presets={DATE_PRESETS.map((preset) => ({ value: preset, label: t.datePreset[preset] }))}
         searchValue={params.q ?? ''}
         labels={{
           addFilter: t.orders.addFilter,
-          searchFilters: t.orders.searchFilters,
-          apply: t.orders.apply,
+          searchFilters: L.filter.searchFields,
+          apply: L.filter.apply,
           clearAll: t.orders.clearAll,
-          dateRange: t.orders.dateRange,
-          dateField: t.orders.dateField,
-          customRange: t.orders.customRange,
-          search: `${t.orders.orderNumber} / ${t.orders.phone}`,
+          search: `${t.orders.orderNumber} / ${t.orders.customer} / ${t.orders.phone}`,
+          value: L.filter.value,
+          searchValues: L.filter.searchValues,
+          noValues: L.filter.noValues,
+          pickField: L.filter.pickField,
+          remove: L.filter.remove,
         }}
+        leading={
+          canSaveViews ? (
+            <ViewsMenu
+              views={clientViews}
+              activeId={activeView?.id ?? null}
+              canShare={canShareViews}
+              labels={L.views}
+            />
+          ) : null
+        }
+        trailing={
+          <>
+            <DateRangePicker
+              presets={DATE_PRESETS.map((preset) => ({ value: preset, label: t.datePreset[preset] }))}
+              dateFields={clientFields
+                .filter((field) => field.isDateField)
+                .map((field) => ({ value: field.key, label: field.label }))}
+              current={state.range}
+              locale={locale}
+              labels={L.dates}
+            />
+            {canSaveViews ? (
+              <SaveViewButton
+                activeView={activeClientView}
+                columns={columnKeys}
+                canShare={canShareViews}
+                labels={L.views}
+              />
+            ) : null}
+            <OrdersMoreMenu
+              canExport={can(session, 'orders.export')}
+              canImport={can(session, 'orders.import')}
+              density={density}
+              columnPicker={{
+                // Visible columns first, in their order; the rest after.
+                columns: [
+                  ...columns.map((column) => ({ key: column.key, label: column.label(t), checked: true })),
+                  ...allowedColumns
+                    .filter((column) => !columns.some((visible) => visible.key === column.key))
+                    .map((column) => ({ key: column.key, label: column.label(t), checked: false })),
+                ],
+                activeView: activeClientView
+                  ? { id: activeClientView.id, isMine: activeClientView.isMine }
+                  : null,
+                labels: {
+                  customizeColumns: t.orders.customizeColumns,
+                  columnsHint: `${t.orders.columnsHint} ${L.columns.saved}`,
+                  apply: t.orders.apply,
+                  resetToDefault: t.orders.resetToDefault,
+                  search: L.columns.search,
+                  drag: L.columns.drag,
+                },
+              }}
+              labels={L.more}
+            />
+          </>
+        }
+        chipsTrailing={
+          canSaveViews && (chips.length > 0 || state.range || state.term) ? (
+            <SaveAsNewViewButton columns={columnKeys} canShare={canShareViews} labels={L.views} />
+          ) : null
+        }
       />
 
-      <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
-        <ColumnPicker
+      {can(session, 'orders.export') ? (
+        <ExportWizard
+          pageCount={rows.length}
+          matchingCount={count ?? 0}
+          page={page}
           columns={allowedColumns.map((column) => ({
             key: column.key,
             label: column.label(t),
-            checked: columns.some((visible) => visible.key === column.key),
+            visible: columns.some((visible) => visible.key === column.key),
           }))}
-          labels={{
-            customizeColumns: t.orders.customizeColumns,
-            columnsHint: t.orders.columnsHint,
-            apply: t.orders.apply,
-            resetToDefault: t.orders.resetToDefault,
-          }}
+          locale={locale}
+          labels={L.export}
         />
-        {can(session, 'orders.export') ? (
-          <ButtonLink href={exportHref as Route} variant="secondary">
-            {t.orders.exportOrders}
-          </ButtonLink>
-        ) : null}
-      </div>
+      ) : null}
 
       <OrderSelectionForm
-        options={bulkOptions}
+        menu={bulkMenu}
         assignees={(assignees ?? []).map((user) => ({ id: user.id, name: user.full_name }))}
-        labels={{
-          selected: t.orders.selected,
-          bulkActions: t.orders.bulkActions,
-          apply: t.orders.apply,
-          assignedTo: t.orders.assignedTo,
-          tag: t.orders.tags,
-        }}
+        cancelReasons={(reasons ?? [])
+          .filter((reason) => !reason.requires_note)
+          .map((reason) => ({ id: reason.id, name: locale === 'ar' ? reason.name_ar : reason.name_en }))}
+        labels={{ selected: t.orders.selected, bulkActions: t.orders.bulkActions, ...L.bulk }}
       >
-        <Card>
+        <Card
+          className={cn(
+            density === 'compact' && '[&_td]:py-1.5 [&_th]:py-2 [&_td]:text-xs',
+          )}
+        >
           {rows.length === 0 ? (
             <EmptyState title={t.orders.noOrders} hint={t.orders.subtitle} />
           ) : (
@@ -328,7 +473,24 @@ export default async function OrdersPage({
                   <Th className="w-16" />
                   {columns.map((column) => (
                     <Th key={column.key} className={column.align === 'end' ? 'text-end' : undefined}>
-                      {column.label(t)}
+                      {column.sortBy ? (
+                        <Link
+                          href={sortHref(column)}
+                          className="inline-flex items-center gap-1 hover:text-ink"
+                          title={L.sortBy}
+                        >
+                          {column.label(t)}
+                          {state.sort.key === column.key ? (
+                            state.sort.ascending ? (
+                              <ArrowUp className="size-3" aria-label={L.ascending} />
+                            ) : (
+                              <ArrowDown className="size-3" aria-label={L.descending} />
+                            )
+                          ) : null}
+                        </Link>
+                      ) : (
+                        column.label(t)
+                      )}
                     </Th>
                   ))}
                 </tr>
@@ -344,7 +506,14 @@ export default async function OrdersPage({
                         <CopyOrderNumber
                           value={String(order.order_number)}
                           label={t.orders.copyOrderNumber}
+                          copiedLabel={L.copied}
                         />
+                        {canRaiseTicket ? (
+                          <RaiseTicketButton
+                            orderId={String(order.id)}
+                            orderNumber={String(order.order_number)}
+                          />
+                        ) : null}
                       </div>
                     </Td>
                     {columns.map((column) => (
@@ -371,16 +540,16 @@ export default async function OrdersPage({
 
           {totalPages > 1 ? (
             <div className="flex items-center gap-1">
-              {from > 1 ? (
-                <Link href={pageHref(from - 1)} className="rounded border border-border px-2 py-1 hover:bg-surface-muted">
+              {page > 1 ? (
+                <Link href={pageHref(page - 1)} className="rounded border border-border px-2 py-1 hover:bg-surface-muted">
                   ‹
                 </Link>
               ) : null}
               <span className="px-2 tnum">
-                {from} / {totalPages}
+                {page} / {totalPages}
               </span>
-              {from < totalPages ? (
-                <Link href={pageHref(from + 1)} className="rounded border border-border px-2 py-1 hover:bg-surface-muted">
+              {page < totalPages ? (
+                <Link href={pageHref(page + 1)} className="rounded border border-border px-2 py-1 hover:bg-surface-muted">
                   ›
                 </Link>
               ) : null}
@@ -474,7 +643,13 @@ function renderCell(
       return t.paymentMethod[order.payment_method as keyof typeof t.paymentMethod] ?? '—';
 
     case 'payment_status':
-      return String(order.payment_status ?? '—');
+      return order.payment_status ? (
+        <Badge tone={order.payment_status === 'paid' ? 'success' : order.payment_status === 'pending' ? 'warning' : 'neutral'}>
+          {t.paymentStatus[order.payment_status as keyof typeof t.paymentStatus] ?? String(order.payment_status)}
+        </Badge>
+      ) : (
+        '—'
+      );
 
     case 'status':
       return <OrderStatusBadge status={order.status as never} />;
@@ -482,7 +657,15 @@ function renderCell(
     case 'stage':
       return t.orderStage[order.stage as keyof typeof t.orderStage] ?? '—';
 
-    case 'fulfillment':
+    case 'fulfillment': {
+      const shipments = order.shipments as { status: string }[] | null;
+      return shipments?.length ? (
+        <Badge tone="success">{t.ordersList.fulfillment.fulfilled}</Badge>
+      ) : (
+        <Badge tone="warning">{t.ordersList.fulfillment.unfulfilled}</Badge>
+      );
+    }
+
     case 'delivery_status': {
       const shipments = order.shipments as { status: string }[] | null;
       const status = shipments?.[0]?.status;
@@ -499,10 +682,10 @@ function renderCell(
     }
 
     case 'tracking_number': {
-      const shipments = order.shipments as { tracking_number: string | null }[] | null;
+      const shipments = order.shipments as { awb: string | null }[] | null;
       return (
         <span dir="ltr" className="tnum text-ink-muted">
-          {shipments?.[0]?.tracking_number ?? '—'}
+          {shipments?.[0]?.awb ?? '—'}
         </span>
       );
     }

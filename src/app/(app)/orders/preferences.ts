@@ -44,8 +44,42 @@ export async function saveColumnPreference(
 
   if (error) return describeDbError(error);
 
+  // §8 the open view is the viewer's own, so it should keep this arrangement
+  // too — otherwise the view would put the old columns back on next open.
+  const viewId = String(formData.get('viewId') ?? '');
+  if (viewId) {
+    const { error: viewError } = await supabase
+      .from('saved_filters')
+      .update({ columns })
+      .eq('id', viewId)
+      .eq('user_id', session.profile.id);
+    if (viewError) return describeDbError(viewError);
+  }
+
   revalidatePath('/orders');
   return { ok: true, message: 'Columns saved' };
+}
+
+/** "…" → Density. Personal, like the columns, and stored beside them. */
+export async function saveDensity(density: 'compact' | 'comfortable'): Promise<ActionState> {
+  const session = await requireSession();
+  if (density !== 'compact' && density !== 'comfortable') return { error: 'Unknown density.' };
+
+  const supabase = await createServerSupabase();
+  const { error } = await supabase.from('user_table_preferences').upsert(
+    {
+      company_id: session.profile.company_id,
+      user_id: session.profile.id,
+      screen: 'orders',
+      density,
+    },
+    { onConflict: 'user_id,screen' },
+  );
+
+  if (error) return describeDbError(error);
+
+  revalidatePath('/orders');
+  return { ok: true };
 }
 
 /** Clears the preference, so the screen falls back to its defaults. */
@@ -53,9 +87,10 @@ export async function resetColumnPreference(): Promise<ActionState> {
   const session = await requireSession();
   const supabase = await createServerSupabase();
 
+  // Cleared rather than deleted, so the density choice beside it survives.
   const { error } = await supabase
     .from('user_table_preferences')
-    .delete()
+    .update({ columns: [] })
     .eq('user_id', session.profile.id)
     .eq('screen', 'orders');
 

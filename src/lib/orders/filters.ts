@@ -47,6 +47,14 @@ export type FilterField = {
   optionLabel?: (value: string, t: Dictionary) => string;
   /** Offered in the §11 date-field selector. */
   isDateField?: boolean;
+  /**
+   * Fields that live on the order's shipment rather than the order itself.
+   * `ship` filters through an inner-joined alias; `ful` asks only whether a
+   * shipment exists at all, which is what "fulfilled" means at this level.
+   */
+  embed?: 'ship' | 'ful';
+  /** Options are loaded by the page (stores, users, couriers…). */
+  dynamic?: boolean;
 };
 
 const ORDER_STATUSES = [
@@ -67,6 +75,19 @@ const ORDER_SOURCES = [
 const PAYMENT_METHODS = [
   'cod', 'card', 'wallet', 'bank_transfer', 'payment_link', 'installment', 'other',
 ] as const;
+
+const PAYMENT_STATUSES = [
+  'pending', 'authorized', 'paid', 'partially_paid', 'refunded', 'voided', 'failed',
+] as const;
+
+const SHIPMENT_STATUSES = [
+  'ready_to_ship', 'handed_to_courier', 'in_transit', 'out_for_delivery',
+  'delivered', 'delivery_failed', 'second_attempt', 'third_attempt',
+  'returned_to_warehouse', 'return_inspection', 'inventory_updated',
+  'closed', 'cancelled', 'lost',
+] as const;
+
+const FULFILLMENT_STATES = ['unfulfilled', 'fulfilled'] as const;
 
 /** Which conditions a type admits. The UI reads this; it never hard-codes a list. */
 export const OPERATORS_BY_TYPE: Record<FilterFieldType, FilterOperator[]> = {
@@ -135,13 +156,46 @@ export const FILTER_FIELDS: FilterField[] = [
     key: 'payment_status',
     column: 'payment_status',
     label: (t) => t.orders.paymentStatus,
-    type: 'text',
+    type: 'select',
+    options: PAYMENT_STATUSES,
+    optionLabel: (value, t) => t.paymentStatus[value as keyof typeof t.paymentStatus] ?? value,
+  },
+  {
+    key: 'fulfillment_status',
+    column: 'ful',
+    label: (t) => t.orders.fulfillmentStatus,
+    type: 'select',
+    permission: 'shipping.view',
+    embed: 'ful',
+    options: FULFILLMENT_STATES,
+    optionLabel: (value, t) =>
+      t.ordersList.fulfillment[value as keyof typeof t.ordersList.fulfillment] ?? value,
+  },
+  {
+    key: 'delivery_status',
+    column: 'ship.status',
+    label: (t) => t.orders.deliveryStatus,
+    type: 'select',
+    permission: 'shipping.view',
+    embed: 'ship',
+    options: SHIPMENT_STATUSES,
+    optionLabel: (value, t) => t.shipmentStatus[value as keyof typeof t.shipmentStatus] ?? value,
+  },
+  {
+    key: 'shipping_company',
+    column: 'ship.courier_id',
+    label: (t) => t.orders.shippingCompany,
+    type: 'select',
+    permission: 'shipping.view',
+    embed: 'ship',
+    dynamic: true,
   },
   {
     key: 'store',
     column: 'store_id',
     label: (t) => t.nav.stores,
     type: 'select',
+    dynamic: true,
   },
   {
     key: 'merchant',
@@ -149,6 +203,7 @@ export const FILTER_FIELDS: FilterField[] = [
     label: (t) => t.orders.merchant,
     type: 'select',
     permission: 'merchants.view',
+    dynamic: true,
   },
   {
     key: 'warehouse',
@@ -156,12 +211,14 @@ export const FILTER_FIELDS: FilterField[] = [
     label: (t) => t.nav.warehouses,
     type: 'select',
     permission: 'warehouses.view',
+    dynamic: true,
   },
   {
     key: 'assigned_to',
     column: 'assigned_to',
     label: (t) => t.orders.assignedTo,
     type: 'select',
+    dynamic: true,
   },
   {
     key: 'affiliate',
@@ -169,6 +226,13 @@ export const FILTER_FIELDS: FilterField[] = [
     label: (t) => t.orders.affiliate,
     type: 'select',
     permission: 'affiliates.view',
+    dynamic: true,
+  },
+  {
+    key: 'tag',
+    column: 'tags',
+    label: (t) => t.orders.tags,
+    type: 'text',
   },
   {
     key: 'governorate',
@@ -204,6 +268,13 @@ export const FILTER_FIELDS: FilterField[] = [
     key: 'order_date',
     column: 'order_date',
     label: (t) => t.orders.orderDate,
+    type: 'date',
+    isDateField: true,
+  },
+  {
+    key: 'created_at',
+    column: 'created_at',
+    label: (t) => t.ordersList.creationDate,
     type: 'date',
     isDateField: true,
   },
@@ -315,6 +386,7 @@ type Filterable = {
   in: (column: string, values: unknown[]) => Filterable;
   not: (column: string, operator: string, value: unknown) => Filterable;
   ilike: (column: string, pattern: string) => Filterable;
+  contains: (column: string, value: unknown) => Filterable;
 };
 
 /**
@@ -334,6 +406,28 @@ export function applyFilters<T>(query: T, filters: ActiveFilter[]): T {
   for (const { field, operator, values } of filters) {
     const column = field.column;
     const [first, second] = values;
+
+    // "Fulfilled" here means a shipment exists. Both values selected, or
+    // neither, cancel out and filter nothing.
+    if (field.embed === 'ful') {
+      if (operator === 'is_empty') continue;
+      const wanted = new Set(values);
+      const negate = operator === 'is_not' || operator === 'is_none_of';
+      const fulfilled = wanted.has('fulfilled');
+      const unfulfilled = wanted.has('unfulfilled');
+      if (fulfilled === unfulfilled) continue;
+      const wantShipment = negate ? unfulfilled : fulfilled;
+      result = wantShipment ? result.not(column, 'is', null) : result.is(column, null);
+      continue;
+    }
+
+    // An array column: "tag is x" means the array holds x.
+    if (column === 'tags') {
+      if (operator === 'is_empty') result = result.eq(column, '{}');
+      else if (operator === 'is_not') result = result.not(column, 'cs', `{${first}}`);
+      else result = result.contains(column, [first]);
+      continue;
+    }
 
     switch (operator) {
       case 'is':
@@ -448,6 +542,49 @@ export function dateRangeFilter(
   const field = FIELD_BY_KEY.get(fieldKey);
   if (!field || !field.isDateField || !from || !to) return null;
   return { field, operator: 'between', values: [from, to] };
+}
+
+/**
+ * Embeds a set of filters needs in the select, so PostgREST can filter on them.
+ *
+ * Aliased so they never collide with the display embed of the same table: the
+ * columns may show the latest shipment while a filter inner-joins on it.
+ */
+export function filterEmbeds(filters: ActiveFilter[]): string[] {
+  const embeds = new Set(filters.map((filter) => filter.field.embed).filter(Boolean));
+  const parts: string[] = [];
+  if (embeds.has('ship')) parts.push('ship:shipments!inner(status, courier_id)');
+  if (embeds.has('ful')) parts.push('ful:shipments(id)');
+  return parts;
+}
+
+/** Is this preset name one we know? Guards URL and saved-view input. */
+export function isDatePreset(value: unknown): value is DatePreset {
+  return typeof value === 'string' && (DATE_PRESETS as readonly string[]).includes(value);
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The §11 control's state, read from URL parameters. One place, so the page,
+ * the export and saved views agree on what "the current range" is. A preset is
+ * resolved on every read, so a saved "Last 7 days" view always means the last
+ * seven days from now, not from when it was saved.
+ */
+export function readDateRange(params: {
+  preset?: string | null;
+  from?: string | null;
+  to?: string | null;
+  dateField?: string | null;
+}): { field: string; preset: DatePreset | null; from: string; to: string } | null {
+  const field = params.dateField || 'order_date';
+  if (isDatePreset(params.preset)) {
+    return { field, preset: params.preset, ...resolvePreset(params.preset) };
+  }
+  if (params.from && params.to && ISO_DAY.test(params.from) && ISO_DAY.test(params.to)) {
+    return { field, preset: null, from: params.from, to: params.to };
+  }
+  return null;
 }
 
 export function dateFields(): FilterField[] {

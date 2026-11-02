@@ -20,7 +20,39 @@ import type { OrderStatus } from '@/lib/supabase/database.types';
  * are counted with their reason, and the caller is told both.
  */
 
-export type BulkActionKind = 'assign' | 'status' | 'tag' | 'archive';
+export type BulkActionKind = 'assign' | 'status' | 'queue' | 'tag' | 'archive';
+
+/**
+ * One activity-log line for the batch (0030). The orders trigger already
+ * audits each row; this records that it was one action by one person. A
+ * logging failure never undoes work that has already been done.
+ */
+async function logBatch(
+  supabase: Awaited<ReturnType<typeof createServerSupabase>>,
+  action: string,
+  ids: string[],
+  summary: string,
+  detail: Record<string, unknown> = {},
+) {
+  if (ids.length === 0) return;
+  await supabase.rpc('log_order_bulk_action', {
+    p_action: action,
+    p_order_ids: ids,
+    p_summary: summary,
+    p_detail: detail as never,
+  });
+}
+
+/**
+ * §1 Move to queue — the confirmation queues an order can be put back into.
+ * Only orders still in confirmation can move; the warehouse has its own flow.
+ */
+const QUEUE_STATUSES: OrderStatus[] = ['pending_review', 'pending_assignment', 'callback'];
+const IN_CONFIRMATION: OrderStatus[] = [
+  'new', 'imported', 'pending_review', 'duplicate_check', 'fraud_check',
+  'customer_history_review', 'pending_assignment', 'assigned', 'first_call',
+  'second_call', 'third_call', 'whatsapp_confirmation', 'callback',
+];
 
 /** Which statuses an order may be moved *to*, and what it must be in first. */
 const STATUS_TRANSITIONS: Record<string, { from: OrderStatus[]; permission: string }> = {
@@ -99,6 +131,12 @@ export async function bulkChangeStatus(
   const ids = selectedIds(formData);
   if (ids.length === 0) return { error: 'Select at least one order.' };
 
+  // The database refuses a cancellation without a reason (§4.15 rule 8), so
+  // asking for it here is the difference between a bulk cancel that works and
+  // one that skips every row.
+  const reasonId = String(formData.get('cancellation_reason_id') ?? '');
+  if (target === 'cancelled' && !reasonId) return { error: 'Choose a cancellation reason.' };
+
   const supabase = await createServerSupabase();
 
   const { data: orders, error: readError } = await supabase
@@ -130,10 +168,15 @@ export async function bulkChangeStatus(
   // enforce their own rules per row, and a batch that trips one of them would
   // roll back the rows that were fine.
   let changed = 0;
+  const done: string[] = [];
   for (const id of eligible) {
     const { error } = await supabase
       .from('orders')
-      .update({ status: target, updated_by: session.profile.id })
+      .update({
+        status: target,
+        updated_by: session.profile.id,
+        ...(target === 'cancelled' ? { cancellation_reason_id: reasonId } : {}),
+      })
       .eq('id', id);
 
     if (error) {
@@ -141,11 +184,72 @@ export async function bulkChangeStatus(
       refused.push({ order: order?.order_number ?? id, reason: error.message });
     } else {
       changed += 1;
+      done.push(id);
     }
   }
 
+  await logBatch(supabase, 'status', done, `Bulk status change to ${target}: ${changed} order(s)`, {
+    to_status: target,
+    skipped: refused.length,
+  });
+
   revalidatePath('/orders');
   return describeOutcome(changed, refused);
+}
+
+/**
+ * Puts a selection back into a confirmation queue. Moving to "pending
+ * assignment" also clears the owner, since that is what the queue means.
+ */
+export async function bulkMoveToQueue(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const session = await requirePermission('orders.assign');
+  const target = String(formData.get('queue') ?? '') as OrderStatus;
+  if (!QUEUE_STATUSES.includes(target)) return { error: 'Choose a queue.' };
+
+  const ids = selectedIds(formData);
+  if (ids.length === 0) return { error: 'Select at least one order.' };
+
+  const supabase = await createServerSupabase();
+  const { data: orders, error: readError } = await supabase
+    .from('orders')
+    .select('id, order_number, status')
+    .in('id', ids);
+
+  if (readError) return describeDbError(readError);
+
+  const refused: { order: string; reason: string }[] = [];
+  const done: string[] = [];
+
+  for (const order of orders ?? []) {
+    if (order.status === target) continue;
+    if (!IN_CONFIRMATION.includes(order.status)) {
+      refused.push({ order: order.order_number, reason: `already ${order.status.replace(/_/g, ' ')}` });
+      continue;
+    }
+
+    const { error } = await supabase
+      .from('orders')
+      .update({
+        status: target,
+        updated_by: session.profile.id,
+        ...(target === 'pending_assignment' ? { assigned_to: null, assigned_at: null } : {}),
+      })
+      .eq('id', order.id);
+
+    if (error) refused.push({ order: order.order_number, reason: error.message });
+    else done.push(order.id);
+  }
+
+  await logBatch(supabase, 'status', done, `Bulk move to queue ${target}: ${done.length} order(s)`, {
+    queue: target,
+    skipped: refused.length,
+  });
+
+  revalidatePath('/orders');
+  return describeOutcome(done.length, refused);
 }
 
 /** Assigns a selection to one user. */
@@ -193,6 +297,11 @@ export async function bulkAssign(_prev: ActionState, formData: FormData): Promis
 
   if (error) return describeDbError(error);
 
+  await logBatch(supabase, 'assign', eligible, `Bulk assign: ${eligible.length} order(s)`, {
+    assigned_to: assignee,
+    skipped: refused.length,
+  });
+
   revalidatePath('/orders');
   return describeOutcome(eligible.length, refused);
 }
@@ -221,6 +330,7 @@ export async function bulkAddTag(_prev: ActionState, formData: FormData): Promis
   if (readError) return describeDbError(readError);
 
   let changed = 0;
+  const done: string[] = [];
   const refused: { order: string; reason: string }[] = [];
 
   for (const order of orders ?? []) {
@@ -233,8 +343,13 @@ export async function bulkAddTag(_prev: ActionState, formData: FormData): Promis
       .eq('id', order.id);
 
     if (error) refused.push({ order: order.order_number, reason: error.message });
-    else changed += 1;
+    else {
+      changed += 1;
+      done.push(order.id);
+    }
   }
+
+  await logBatch(supabase, 'tag', done, `Bulk tag "${tag}": ${changed} order(s)`, { tag });
 
   revalidatePath('/orders');
   return describeOutcome(changed, refused);
@@ -260,8 +375,9 @@ export async function bulkArchive(_prev: ActionState, formData: FormData): Promi
 
   for (const order of orders ?? []) {
     if (order.archived_at) continue;
-    if (order.status === 'ready_for_warehouse') {
-      refused.push({ order: order.order_number, reason: 'already released to the warehouse' });
+    // §4.15 rule 3 — the database only archives cancelled orders.
+    if (order.status !== 'cancelled') {
+      refused.push({ order: order.order_number, reason: 'only cancelled orders can be archived' });
       continue;
     }
     eligible.push(order.id);
@@ -278,6 +394,10 @@ export async function bulkArchive(_prev: ActionState, formData: FormData): Promi
     .in('id', eligible);
 
   if (error) return describeDbError(error);
+
+  await logBatch(supabase, 'archive', eligible, `Bulk archive: ${eligible.length} order(s)`, {
+    skipped: refused.length,
+  });
 
   revalidatePath('/orders');
   return describeOutcome(eligible.length, refused);
@@ -302,6 +422,7 @@ export async function availableBulkActions(): Promise<
     { kind: 'status', value: 'confirmed', permission: 'orders.confirm' },
     { kind: 'status', value: 'cancelled', permission: 'orders.cancel' },
     { kind: 'status', value: 'ready_for_warehouse', permission: 'orders.release' },
+    { kind: 'queue', permission: 'orders.assign' },
     { kind: 'tag', permission: 'orders.edit' },
     { kind: 'archive', permission: 'orders.archive' },
   ];
@@ -330,6 +451,8 @@ export async function runBulkAction(
       return bulkAddTag(prev, formData);
     case 'archive':
       return bulkArchive(prev, formData);
+    case 'queue':
+      return bulkMoveToQueue(prev, formData);
     case 'confirmed':
     case 'cancelled':
     case 'ready_for_warehouse':

@@ -56,6 +56,8 @@ export type OrderColumn = {
   align?: 'end';
   /** Shown to someone who has never customised the table. */
   isDefault?: boolean;
+  /** The order column a header click sorts by. Absent = not sortable. */
+  sortBy?: string;
 };
 
 /**
@@ -63,9 +65,9 @@ export type OrderColumn = {
  * bottom the way the table reads left to right.
  */
 export const ORDER_COLUMNS: OrderColumn[] = [
-  { key: 'order_number', label: (t) => t.orders.orderNumber, isDefault: true },
-  { key: 'order_date', label: (t) => t.orders.orderDate, isDefault: true },
-  { key: 'customer', label: (t) => t.orders.customer, isDefault: true },
+  { key: 'order_number', label: (t) => t.orders.orderNumber, isDefault: true, sortBy: 'order_number' },
+  { key: 'order_date', label: (t) => t.orders.orderDate, isDefault: true, sortBy: 'order_date' },
+  { key: 'customer', label: (t) => t.orders.customer, isDefault: true, sortBy: 'customer_name' },
   { key: 'phone', label: (t) => t.orders.phone, isDefault: true },
   { key: 'company', label: (t) => t.nav.companies, platformOnly: true },
   { key: 'merchant', label: (t) => t.orders.merchant, permission: 'merchants.view' },
@@ -75,10 +77,10 @@ export const ORDER_COLUMNS: OrderColumn[] = [
   { key: 'governorate', label: (t) => t.orders.governorate },
   { key: 'city', label: (t) => t.orders.city },
   { key: 'items', label: (t) => t.orders.items, align: 'end', isDefault: true },
-  { key: 'total', label: (t) => t.orders.total, align: 'end', isDefault: true },
+  { key: 'total', label: (t) => t.orders.total, align: 'end', isDefault: true, sortBy: 'total' },
   { key: 'payment_method', label: (t) => t.orders.paymentMethod },
   { key: 'payment_status', label: (t) => t.orders.paymentStatus, isDefault: true },
-  { key: 'status', label: (t) => t.common.status, isDefault: true },
+  { key: 'status', label: (t) => t.common.status, isDefault: true, sortBy: 'status' },
   { key: 'stage', label: (t) => t.orders.stage },
   { key: 'fulfillment', label: (t) => t.orders.fulfillmentStatus, permission: 'shipping.view' },
   { key: 'delivery_status', label: (t) => t.orders.deliveryStatus, permission: 'shipping.view' },
@@ -87,9 +89,9 @@ export const ORDER_COLUMNS: OrderColumn[] = [
   { key: 'warehouse', label: (t) => t.nav.warehouses, permission: 'warehouses.view' },
   { key: 'assigned_to', label: (t) => t.orders.assignedTo, isDefault: true },
   { key: 'affiliate', label: (t) => t.orders.affiliate, permission: 'affiliates.view' },
-  { key: 'calls', label: (t) => t.orders.callAttempts, align: 'end' },
-  { key: 'risk_score', label: (t) => t.orders.riskScore, align: 'end' },
-  { key: 'last_action', label: (t) => t.orders.lastAction },
+  { key: 'calls', label: (t) => t.orders.callAttempts, align: 'end', sortBy: 'call_attempts' },
+  { key: 'risk_score', label: (t) => t.orders.riskScore, align: 'end', sortBy: 'risk_score' },
+  { key: 'last_action', label: (t) => t.orders.lastAction, sortBy: 'updated_at' },
   { key: 'tags', label: (t) => t.orders.tags },
 ];
 
@@ -192,8 +194,32 @@ export function selectForColumns(columns: OrderColumn[]): string {
     keys.has('shipping_company') ||
     keys.has('tracking_number')
   ) {
-    parts.push('shipments(status, tracking_number, couriers(name))');
+    parts.push('shipments(status, awb, couriers(name))');
   }
 
   return parts.join(', ');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sorting                                                                     */
+/* -------------------------------------------------------------------------- */
+
+export type OrderSort = { key: OrderColumnKey; column: string; ascending: boolean };
+
+export const DEFAULT_SORT: OrderSort = { key: 'order_date', column: 'order_date', ascending: false };
+
+/**
+ * Reads `?sort=total:asc`. Only a column the viewer may see can be sorted by:
+ * ordering by a hidden column would leak its values through row order.
+ */
+export function parseSort(raw: string | null | undefined, session: Session): OrderSort {
+  if (!raw) return DEFAULT_SORT;
+  const [key, direction] = raw.split(':');
+  const column = allowedOrderColumns(session).find((candidate) => candidate.key === key);
+  if (!column?.sortBy) return DEFAULT_SORT;
+  return { key: column.key, column: column.sortBy, ascending: direction === 'asc' };
+}
+
+export function serializeSort(sort: OrderSort): string {
+  return `${sort.key}:${sort.ascending ? 'asc' : 'desc'}`;
 }
