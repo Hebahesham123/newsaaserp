@@ -138,6 +138,11 @@ export default async function ProductsPage({
             <ButtonLink href="/products/unmapped" variant="secondary">
               {t.products.unmapped}
             </ButtonLink>
+            {can(session, 'products.import') ? (
+              <ButtonLink href="/products/import" variant="secondary">
+                {t.productImport.title}
+              </ButtonLink>
+            ) : null}
             {canCreate ? <ProductForm {...referenceData} canEditIdentifiers={canEditIdentifiers} /> : null}
           </>
         }
