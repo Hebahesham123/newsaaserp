@@ -289,16 +289,19 @@ export async function confirmOrder(_prev: ActionState, formData: FormData): Prom
 
   if (!count) return { error: 'Add at least one product before confirming this order.' };
 
-  const { error } = await supabase
+  const { data: changedRows, error } = await supabase
     .from('orders')
     .update({
       status: 'confirmed',
       confirmed_by: session.profile.id,
       updated_by: session.profile.id,
     })
-    .eq('id', id);
+    .eq('id', id)
+    .select('id');
 
   if (error) return describeDbError(error);
+  // RLS filters silently: zero rows means this user may not change this order.
+  if (!changedRows || changedRows.length === 0) return { error: 'Order not found or not editable by you.' };
 
   await pushStatusToChannel([id], 'confirmed');
   revalidateOrder(id);
@@ -333,7 +336,7 @@ export async function cancelOrder(_prev: ActionState, formData: FormData): Promi
     return { fieldErrors: { cancellation_note: 'This reason requires a note.' } };
   }
 
-  const { error } = await supabase
+  const { data: changedRows, error } = await supabase
     .from('orders')
     .update({
       status: 'cancelled',
@@ -342,9 +345,12 @@ export async function cancelOrder(_prev: ActionState, formData: FormData): Promi
       cancelled_by: session.profile.id,
       updated_by: session.profile.id,
     })
-    .eq('id', id);
+    .eq('id', id)
+    .select('id');
 
   if (error) return describeDbError(error);
+  // RLS filters silently: zero rows means this user may not change this order.
+  if (!changedRows || changedRows.length === 0) return { error: 'Order not found or not editable by you.' };
 
   await pushStatusToChannel([id], 'cancelled');
   revalidateOrder(id);
@@ -359,18 +365,21 @@ export async function releaseOrder(_prev: ActionState, formData: FormData): Prom
   if (!id) return { error: 'Missing order id.' };
 
   const supabase = await createServerSupabase();
-  const { error } = await supabase
+  const { data: changedRows, error } = await supabase
     .from('orders')
     .update({
       status: 'ready_for_warehouse',
       warehouse_id: nullIfBlank(formData.get('warehouse_id')),
       updated_by: session.profile.id,
     })
-    .eq('id', id);
+    .eq('id', id)
+    .select('id');
 
   // Rule 1 arrives as a check_violation carrying the spec reference; pass it
   // through rather than replacing it with something vaguer.
   if (error) return describeDbError(error);
+  // RLS filters silently: zero rows means this user may not change this order.
+  if (!changedRows || changedRows.length === 0) return { error: 'Order not found or not editable by you.' };
 
   await pushStatusToChannel([id], 'ready_for_warehouse');
   revalidateOrder(id);

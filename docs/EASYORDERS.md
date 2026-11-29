@@ -17,8 +17,8 @@ pushed back to EasyOrders (`confirmed`, `canceled`, `processing`). When it ships
 
 ### 0. Apply the migration
 
-Run `supabase/migrations/20261129090000_0035_easyorders_channel.sql` (either `npm run db:push`, or paste it
-into the Supabase SQL editor). It adds `easyorders` as a platform, order source and provider.
+Run `supabase/migrations/20261129090000_0035_easyorders_channel.sql` and `20261129090100_0036_security_hardening.sql` (either `npm run db:push`, or paste it
+into the Supabase SQL editor). The first adds `easyorders` as a platform, order source and provider; the second closes the security holes listed in `docs/REVIEW-2026-11.md`.
 
 Make sure `CREDENTIAL_ENCRYPTION_KEY` is set in `.env.local` (`npm run gen:key`). The key encrypts the API key
 before it is saved.

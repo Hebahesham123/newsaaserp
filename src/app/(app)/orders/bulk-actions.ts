@@ -171,18 +171,19 @@ export async function bulkChangeStatus(
   let changed = 0;
   const done: string[] = [];
   for (const id of eligible) {
-    const { error } = await supabase
+    const { data: changedRows, error } = await supabase
       .from('orders')
       .update({
         status: target,
         updated_by: session.profile.id,
         ...(target === 'cancelled' ? { cancellation_reason_id: reasonId } : {}),
       })
-      .eq('id', id);
+      .eq('id', id)
+      .select('id');
 
-    if (error) {
+    if (error || !changedRows || changedRows.length === 0) {
       const order = (orders ?? []).find((row) => row.id === id);
-      refused.push({ order: order?.order_number ?? id, reason: error.message });
+      refused.push({ order: order?.order_number ?? id, reason: error?.message ?? 'Not editable by you.' });
     } else {
       changed += 1;
       done.push(id);
