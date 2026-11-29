@@ -42,6 +42,11 @@ import {
  */
 const BASE_URL = 'https://api.easy-orders.net/api/v1/external-apps';
 
+/** Order numbers fetched per sync run: under the 40 req/min limit with headroom. */
+const ORDERS_PER_RUN = 35;
+/** Consecutive missing numbers that mean "no newer orders". */
+const MAX_CONSECUTIVE_MISSES = 5;
+
 /** Local status → EasyOrders status, used to keep the storefront in step (§2.4.4). */
 export const LOCAL_TO_EASYORDERS_STATUS: Partial<Record<string, EasyOrdersStatus>> = {
   confirmed: 'confirmed',
@@ -119,41 +124,75 @@ export class EasyOrdersChannelAdapter implements ChannelAdapter {
   }
 
   async checkConnection(ctx: ChannelContext): Promise<ConnectionCheck> {
+    // EasyOrders has no "list orders" endpoint. Order #1 is a cheap probe: a
+    // 404 still proves the key was accepted (a bad key answers 401/403).
     try {
-      const query = new URLSearchParams({ limit: '1', page: '1' });
-      await this.request<unknown>(ctx, '/orders', { query });
+      await this.request<unknown>(ctx, '/orders/short/1');
       return { ok: true, shopName: 'EasyOrders', message: 'API key accepted.' };
-    } catch (ordersError) {
-      // A key may be scoped to products only; that still proves it is valid.
-      try {
-        await this.request<unknown>(ctx, '/products', { query: new URLSearchParams({ limit: '1' }) });
-        return {
-          ok: true,
-          shopName: 'EasyOrders',
-          message: 'API key accepted for products, but listing orders failed — give the key orders:read.',
-        };
-      } catch {
-        return {
-          ok: false,
-          message: ordersError instanceof Error ? ordersError.message : 'Connection failed.',
-        };
-      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Connection failed.';
+      if (message.includes('HTTP 404')) return { ok: true, shopName: 'EasyOrders', message: 'API key accepted.' };
+      return { ok: false, message };
     }
   }
 
+  /**
+   * EasyOrders' public API cannot list orders — only fetch one by UUID or by
+   * its numeric order number (`short_id`). History is therefore imported by
+   * walking order numbers upward from the highest one already stored for this
+   * store. Each run fetches at most ORDERS_PER_RUN numbers so it stays under
+   * the 40 requests/minute limit and inside a serverless time budget; the next
+   * run (Sync now or the scheduled job) resumes where this one stopped.
+   * New orders arrive by webhook regardless.
+   */
   async fetchOrders(ctx: ChannelContext, options: FetchOrdersOptions): Promise<Page<ChannelOrder>> {
-    const limit = Math.min(options.limit ?? 50, 100);
-    const page = options.cursor ? Number.parseInt(options.cursor, 10) || 1 : 1;
+    const start = options.cursor ? Number.parseInt(options.cursor, 10) : (await this.highestImportedNumber(ctx)) + 1;
+    const items: ChannelOrder[] = [];
+    let misses = 0;
+    let n = Number.isFinite(start) && start > 0 ? start : 1;
 
-    const query = new URLSearchParams({ limit: String(limit), page: String(page), sort: 'updated_at,DESC' });
-    if (options.updatedSince) query.append('filter', `updated_at||gte||${options.updatedSince}`);
+    for (let i = 0; i < ORDERS_PER_RUN; i += 1, n += 1) {
+      const order = await this.fetchOrderByNumber(ctx, n);
+      if (order) {
+        items.push(order);
+        misses = 0;
+      } else {
+        // Deleted orders leave gaps; several misses in a row means we are past
+        // the newest order.
+        misses += 1;
+        if (misses >= MAX_CONSECUTIVE_MISSES) break;
+      }
+    }
 
-    const body = await this.request<unknown>(ctx, '/orders', { query });
-    const { rows, pageCount } = unwrapList<EasyOrdersOrder>(body);
+    return { items, nextCursor: null };
+  }
 
-    const items = rows.map(mapEasyOrdersOrder);
-    const hasMore = pageCount != null ? page < pageCount : rows.length === limit;
-    return { items, nextCursor: hasMore ? String(page + 1) : null };
+  /** GET /orders/short/:n — null when that number does not exist. */
+  async fetchOrderByNumber(ctx: ChannelContext, shortId: number): Promise<ChannelOrder | null> {
+    try {
+      const order = await this.request<EasyOrdersOrder>(ctx, `/orders/short/${shortId}`);
+      return order && order.id ? mapEasyOrdersOrder(order) : null;
+    } catch (error) {
+      if (error instanceof Error && /HTTP (404|400)/.test(error.message)) return null;
+      throw error;
+    }
+  }
+
+  private async highestImportedNumber(ctx: ChannelContext): Promise<number> {
+    const { createAdminSupabase } = await import('@/lib/supabase/server');
+    const { data } = await createAdminSupabase()
+      .from('orders')
+      .select('external_order_number')
+      .eq('store_id', ctx.storeId)
+      .not('external_order_number', 'is', null)
+      .order('order_date', { ascending: false })
+      .limit(500);
+    let max = 0;
+    for (const row of data ?? []) {
+      const value = Number.parseInt(String(row.external_order_number ?? ''), 10);
+      if (Number.isFinite(value) && value > max) max = value;
+    }
+    return max;
   }
 
   async fetchOrder(ctx: ChannelContext, externalId: string): Promise<ChannelOrder | null> {
