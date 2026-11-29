@@ -5,6 +5,7 @@ import { requirePermission, can } from '@/lib/auth/session';
 import { createServerSupabase } from '@/lib/supabase/server';
 import { describeDbError, type ActionState } from '@/lib/forms';
 import type { OrderStatus } from '@/lib/supabase/database.types';
+import { pushStatusToChannel } from '@/lib/channels/status-push';
 
 /**
  * §1 Order Selection & Bulk Actions.
@@ -192,6 +193,8 @@ export async function bulkChangeStatus(
     to_status: target,
     skipped: refused.length,
   });
+
+  await pushStatusToChannel(done, target);
 
   revalidatePath('/orders');
   return describeOutcome(changed, refused);

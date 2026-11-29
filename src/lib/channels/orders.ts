@@ -43,6 +43,8 @@ function sourceForProvider(provider: string): OrderSource {
       return 'amazon';
     case 'noon':
       return 'noon';
+    case 'easyorders':
+      return 'easyorders';
     default:
       // The mock adapter stands in for a real storefront, so its orders behave
       // like custom-API orders rather than manual entry.

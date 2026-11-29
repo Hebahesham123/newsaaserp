@@ -12,6 +12,7 @@ import {
   type ActionState,
 } from '@/lib/forms';
 import type { Session } from '@/lib/auth/session';
+import { pushStatusToChannel } from '@/lib/channels/status-push';
 
 /**
  * §4 Orders & Confirmation Center.
@@ -24,7 +25,7 @@ import type { Session } from '@/lib/auth/session';
  */
 
 const ORDER_SOURCES = [
-  'shopify', 'woocommerce', 'amazon', 'noon', 'custom_api', 'mobile_app',
+  'shopify', 'woocommerce', 'amazon', 'noon', 'custom_api', 'mobile_app', 'easyorders',
   'pos', 'excel_import', 'manual', 'social_commerce', 'whatsapp', 'call_center',
 ] as const;
 
@@ -299,6 +300,7 @@ export async function confirmOrder(_prev: ActionState, formData: FormData): Prom
 
   if (error) return describeDbError(error);
 
+  await pushStatusToChannel([id], 'confirmed');
   revalidateOrder(id);
   return { ok: true, message: 'Order confirmed' };
 }
@@ -344,6 +346,7 @@ export async function cancelOrder(_prev: ActionState, formData: FormData): Promi
 
   if (error) return describeDbError(error);
 
+  await pushStatusToChannel([id], 'cancelled');
   revalidateOrder(id);
   return { ok: true, message: 'Order cancelled' };
 }
@@ -369,6 +372,7 @@ export async function releaseOrder(_prev: ActionState, formData: FormData): Prom
   // through rather than replacing it with something vaguer.
   if (error) return describeDbError(error);
 
+  await pushStatusToChannel([id], 'ready_for_warehouse');
   revalidateOrder(id);
   return { ok: true, message: 'Order sent to the warehouse' };
 }

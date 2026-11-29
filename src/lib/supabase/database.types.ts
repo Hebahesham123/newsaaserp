@@ -30,7 +30,8 @@ export type OperatingModel =
 
 export type ChannelPlatform =
   | 'shopify' | 'woocommerce' | 'amazon' | 'noon' | 'custom_store' | 'mobile_app'
-  | 'pos' | 'branch' | 'social_commerce' | 'manual' | 'wholesale' | 'other_marketplace';
+  | 'pos' | 'branch' | 'social_commerce' | 'manual' | 'wholesale' | 'other_marketplace'
+  | 'easyorders';
 
 export type MerchantService =
   | 'order_management' | 'order_confirmation' | 'customer_service' | 'warehousing'
@@ -67,7 +68,7 @@ export type NotificationChannel = 'in_app' | 'email' | 'sms' | 'whatsapp' | 'pus
 export type NotificationSeverity = 'info' | 'warning' | 'critical';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 
-export type ChannelProviderId = 'mock' | 'shopify' | 'woocommerce' | 'amazon' | 'noon' | 'custom';
+export type ChannelProviderId = 'mock' | 'shopify' | 'woocommerce' | 'amazon' | 'noon' | 'custom' | 'easyorders';
 
 // --- catalog enums (0010_catalog.sql, spec §3) -------------------------------
 
@@ -103,7 +104,7 @@ export type MappingStatus = 'mapped' | 'unmapped' | 'conflict' | 'error';
 // §4.2 Order Sources
 export type OrderSource =
   | 'shopify' | 'woocommerce' | 'amazon' | 'noon' | 'custom_api' | 'mobile_app'
-  | 'pos' | 'excel_import' | 'manual' | 'social_commerce' | 'whatsapp' | 'call_center';
+  | 'easyorders' | 'pos' | 'excel_import' | 'manual' | 'social_commerce' | 'whatsapp' | 'call_center';
 
 // §4.3 Order Lifecycle
 export type OrderStatus =

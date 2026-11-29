@@ -4,6 +4,7 @@ import type { ChannelAdapter, ChannelContext, ChannelCredentials } from './types
 import type { ChannelProviderId } from '@/lib/supabase/database.types';
 import { MockChannelAdapter } from './mock/adapter';
 import { ShopifyChannelAdapter } from './shopify/adapter';
+import { EasyOrdersChannelAdapter } from './easyorders/adapter';
 import { createAdminSupabase } from '@/lib/supabase/server';
 import { tryDecryptCredential } from './crypto';
 import { isShopifyConfigured } from '@/lib/env';
@@ -11,6 +12,7 @@ import { isShopifyConfigured } from '@/lib/env';
 const ADAPTERS: Partial<Record<ChannelProviderId, ChannelAdapter>> = {
   mock: new MockChannelAdapter(),
   shopify: new ShopifyChannelAdapter(),
+  easyorders: new EasyOrdersChannelAdapter(),
 };
 
 export class ChannelNotSupportedError extends Error {

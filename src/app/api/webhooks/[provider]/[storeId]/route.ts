@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic';
 /**
  * Channel webhook receiver — §2.4.4 "Real-time webhooks".
  *
- * URL shape: /api/webhooks/shopify/<storeId>
+ * URL shape: /api/webhooks/<provider>/<storeId>  (shopify | easyorders | mock)
  *
  * Three things this endpoint does deliberately:
  *
@@ -74,7 +74,15 @@ export async function POST(
 
   try {
     if (topic.startsWith('orders/')) {
-      const order = adapter.parseOrderWebhook(verification.payload);
+      let order = adapter.parseOrderWebhook(verification.payload);
+
+      // Some channels (EasyOrders status changes) send only an id; fetch the
+      // full order so the stored copy reflects the new state.
+      if (!order && adapter.orderIdFromWebhook) {
+        const externalId = adapter.orderIdFromWebhook(verification.payload);
+        if (externalId) order = await adapter.fetchOrder(context, externalId);
+      }
+
       if (!order) throw new Error(`Could not parse an order from topic '${topic}'.`);
 
       // Keyed on (store_id, external_id), so a redelivery updates the order

@@ -16,7 +16,7 @@ import {
 } from '@/lib/forms';
 
 const PLATFORMS = [
-  'shopify', 'woocommerce', 'amazon', 'noon', 'custom_store', 'mobile_app',
+  'easyorders', 'shopify', 'woocommerce', 'amazon', 'noon', 'custom_store', 'mobile_app',
   'pos', 'branch', 'social_commerce', 'manual', 'wholesale', 'other_marketplace',
 ] as const;
 
@@ -245,4 +245,94 @@ export async function archiveStore(_prev: ActionState, formData: FormData): Prom
   const result = await archiveRow('stores', id, session, restore);
   if (result.ok) revalidateEntity('/stores', id);
   return result;
+}
+
+/**
+ * Connect a store to EasyOrders.
+ *
+ * Takes the API key (EasyOrders dashboard → Public API → Create New API Key)
+ * and, optionally, the webhook secret EasyOrders shows after a webhook is
+ * created. Both are encrypted before they reach Postgres and are written with
+ * the service role, because `store_credentials` has no client policy.
+ *
+ * Leaving a field blank keeps the value already stored, so the secret can be
+ * added later without re-entering the key.
+ */
+export async function connectEasyOrders(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const session = await requirePermission('stores.connect');
+
+  const id = String(formData.get('id') ?? '');
+  const apiKey = String(formData.get('api_key') ?? '').trim();
+  const webhookSecret = String(formData.get('webhook_secret') ?? '').trim();
+  const easyOrdersStoreId = String(formData.get('easyorders_store_id') ?? '').trim();
+  if (!id) return { error: 'Missing store id.' };
+
+  // Visibility check through RLS before switching to the service role.
+  const supabase = await createServerSupabase();
+  const { data: store } = await supabase.from('stores').select('id, company_id').eq('id', id).maybeSingle();
+  if (!store) return { error: 'Store not found.' };
+
+  const { createAdminSupabase } = await import('@/lib/supabase/server');
+  const { encryptCredential } = await import('@/lib/channels/crypto');
+  const admin = createAdminSupabase();
+
+  const { data: existing } = await admin
+    .from('store_credentials')
+    .select('store_id, api_key_enc')
+    .eq('store_id', id)
+    .maybeSingle();
+
+  if (!apiKey && !existing?.api_key_enc) {
+    return { fieldErrors: { api_key: 'Paste the API key from EasyOrders → Public API.' } };
+  }
+
+  let encrypted: { api_key_enc?: string; webhook_secret_enc?: string };
+  try {
+    encrypted = {
+      ...(apiKey ? { api_key_enc: encryptCredential(apiKey) } : {}),
+      ...(webhookSecret ? { webhook_secret_enc: encryptCredential(webhookSecret) } : {}),
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'Could not encrypt the credential.' };
+  }
+
+  const { error: credError } = await admin.from('store_credentials').upsert(
+    {
+      store_id: id,
+      company_id: store.company_id,
+      ...encrypted,
+      ...(easyOrdersStoreId ? { shop_domain: easyOrdersStoreId } : {}),
+      installed_at: new Date().toISOString(),
+    },
+    { onConflict: 'store_id' },
+  );
+  if (credError) return { error: credError.message };
+
+  const { error: storeError } = await supabase
+    .from('stores')
+    .update({
+      provider: 'easyorders',
+      platform: 'easyorders',
+      updated_by: session.profile.id,
+    })
+    .eq('id', id);
+  if (storeError) return describeDbError(storeError);
+
+  // Prove the key works before declaring the store connected.
+  const { resolveChannel } = await import('@/lib/channels/registry');
+  const { adapter, context } = await resolveChannel(id);
+  const check = await adapter.checkConnection(context);
+
+  await supabase
+    .from('stores')
+    .update(
+      check.ok
+        ? { status: 'connected', connected_at: new Date().toISOString(), last_sync_error: null, sync_enabled: true }
+        : { status: 'connection_error', last_sync_error: check.message ?? 'Connection failed.' },
+    )
+    .eq('id', id);
+
+  revalidateEntity('/stores', id);
+  if (!check.ok) return { error: check.message ?? 'EasyOrders rejected the API key.' };
+  return { ok: true, message: check.message ? `EasyOrders connected — ${check.message}` : 'EasyOrders connected' };
 }

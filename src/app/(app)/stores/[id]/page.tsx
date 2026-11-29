@@ -24,6 +24,8 @@ import { DateTime, PlatformLabel, StatusBadge } from '@/components/status-badge'
 import { ActionButton } from '@/components/form/action-button';
 import { StoreForm } from '../store-form';
 import { archiveStore, setStoreStatus, triggerSync } from '../actions';
+import { EasyOrdersConnect } from './easyorders-connect';
+import { headers } from 'next/headers';
 
 export default async function StoreDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requirePermission('stores.view');
@@ -54,7 +56,14 @@ export default async function StoreDetailPage({ params }: { params: Promise<{ id
       supabase.from('app_users').select('id, full_name').is('archived_at', null).order('full_name'),
     ]);
 
-  const webhookPath = `/api/webhooks/${store.provider}/${store.id}`;
+  // EasyOrders webhooks must point at the easyorders provider path even
+  // before the store is switched over, so show that URL for EasyOrders stores.
+  const webhookProvider = store.platform === 'easyorders' ? 'easyorders' : store.provider;
+  const requestHeaders = await headers();
+  const host = requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host');
+  const proto = requestHeaders.get('x-forwarded-proto') ?? 'https';
+  const origin = process.env.NEXT_PUBLIC_APP_URL?.startsWith('http://localhost') && host ? `${proto}://${host}` : (process.env.NEXT_PUBLIC_APP_URL ?? (host ? `${proto}://${host}` : ''));
+  const webhookPath = `${origin}/api/webhooks/${webhookProvider}/${store.id}`;
   const canEdit = can(session, 'stores.edit');
   const connected = store.status === 'connected' || store.status === 'active';
 
@@ -86,7 +95,11 @@ export default async function StoreDetailPage({ params }: { params: Promise<{ id
               />
             ) : null}
 
-            {can(session, 'stores.connect') && !connected ? (
+            {can(session, 'stores.connect') && (store.platform === 'easyorders' || store.provider === 'easyorders') ? (
+              <EasyOrdersConnect storeId={store.id} connected={store.provider === 'easyorders' && connected} />
+            ) : null}
+
+            {can(session, 'stores.connect') && !connected && store.platform !== 'easyorders' ? (
               <ActionButton
                 action={setStoreStatus}
                 fields={{ id: store.id, status: 'connected' }}

@@ -16,7 +16,7 @@ const STATUSES = [
 ] as const;
 
 const PLATFORMS = [
-  'shopify', 'woocommerce', 'amazon', 'noon', 'custom_store', 'mobile_app',
+  'easyorders', 'shopify', 'woocommerce', 'amazon', 'noon', 'custom_store', 'mobile_app',
   'pos', 'branch', 'social_commerce', 'manual', 'wholesale', 'other_marketplace',
 ] as const;
 

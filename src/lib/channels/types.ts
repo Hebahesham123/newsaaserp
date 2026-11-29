@@ -197,4 +197,18 @@ export interface ChannelAdapter {
 
   /** Maps a verified webhook payload onto the normalized order shape. */
   parseOrderWebhook(payload: unknown): ChannelOrder | null;
+
+  /**
+   * For channels whose webhook carries only an order id (e.g. an EasyOrders
+   * status change), returns that id so the receiver can re-fetch the order.
+   */
+  orderIdFromWebhook?(payload: unknown): string | null;
+
+  /**
+   * Mirrors a local lifecycle change (confirmed, cancelled, released) back to
+   * the storefront, so the merchant's dashboard and customer see the same state.
+   * `localStatus` is this system's order status; adapters map it themselves and
+   * ignore statuses they have no equivalent for.
+   */
+  pushLocalStatus?(ctx: ChannelContext, externalOrderId: string, localStatus: string): Promise<void>;
 }

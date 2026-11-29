@@ -77,6 +77,6 @@ export const config = {
      * Everything except static assets, image optimisation, the favicon, and
      * Shopify webhook endpoints — those authenticate by HMAC, not by session.
      */
-    '/((?!_next/static|_next/image|favicon.ico|api/webhooks|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|api/webhooks|api/cron|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)',
   ],
 };
