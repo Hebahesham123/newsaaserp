@@ -58,6 +58,7 @@ export type EasyOrdersProduct = {
   created_at?: string;
   updated_at?: string;
   variants?: EasyOrdersVariant[];
+  product_variants?: EasyOrdersVariant[];
 };
 
 export type EasyOrdersCartItem = {
@@ -222,8 +223,9 @@ export function mapEasyOrdersOrder(order: EasyOrdersOrder): ChannelOrder {
 
 export function mapEasyOrdersProduct(product: EasyOrdersProduct): ChannelProduct {
   const basePrice = Number(product.sale_price || product.price || 0);
-  const variants = (product.variants ?? []).length
-    ? (product.variants ?? []).map((v) => ({
+  const source = product.variants?.length ? product.variants : (product.product_variants ?? []);
+  const variants = source.length
+    ? source.map((v) => ({
         externalId: v.id,
         sku: v.sku || v.taager_code || null,
         barcode: null,

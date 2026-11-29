@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { requirePermission, can } from '@/lib/auth/session';
-import { getDictionary } from '@/i18n/server';
+import { getDictionary, getLocale } from '@/i18n/server';
 import { createServerSupabase } from '@/lib/supabase/server';
 import {
   Badge,
@@ -31,6 +31,7 @@ export default async function StoreDetailPage({ params }: { params: Promise<{ id
   const session = await requirePermission('stores.view');
   const { id } = await params;
   const t = await getDictionary();
+  const locale = await getLocale();
   const supabase = await createServerSupabase();
 
   const { data: store } = await supabase
@@ -89,6 +90,17 @@ export default async function StoreDetailPage({ params }: { params: Promise<{ id
                 action={triggerSync}
                 fields={{ storeId: store.id, entity: 'orders' }}
                 label={t.stores.syncNow}
+                icon="sync"
+                variant="secondary"
+                size="md"
+              />
+            ) : null}
+
+            {can(session, 'stores.sync.trigger') && store.provider !== 'mock' ? (
+              <ActionButton
+                action={triggerSync}
+                fields={{ storeId: store.id, entity: 'products' }}
+                label={locale === 'ar' ? 'مزامنة المنتجات' : 'Sync products'}
                 icon="sync"
                 variant="secondary"
                 size="md"

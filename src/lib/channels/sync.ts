@@ -3,6 +3,7 @@ import 'server-only';
 import { createAdminSupabase } from '@/lib/supabase/server';
 import { resolveChannel } from './registry';
 import { ingestChannelOrder } from './orders';
+import { ingestChannelProduct, relinkUnmappedOrderLines } from './products';
 import type { SyncEntity, SyncTrigger } from '@/lib/supabase/database.types';
 
 export type SyncResult = {
@@ -93,8 +94,17 @@ export async function runSync(options: {
       } else if (entity === 'products' || entity === 'variants') {
         const page = await adapter.fetchProducts(context, { cursor, updatedSince, limit: 50 });
         received += page.items.length;
-        // Phase 2 writes these into `products` / `product_variants` here.
-        succeeded += page.items.length;
+        for (const product of page.items) {
+          try {
+            await ingestChannelProduct(admin, context, product);
+            succeeded += 1;
+          } catch (productError) {
+            errors.push({
+              message: productError instanceof Error ? productError.message : String(productError),
+              externalId: product.externalId,
+            });
+          }
+        }
         cursor = page.nextCursor;
       } else if (entity === 'inventory') {
         const page = await adapter.fetchInventoryLevels(context, { cursor, updatedSince, limit: 50 });
@@ -108,6 +118,15 @@ export async function runSync(options: {
     } while (cursor);
   } catch (error) {
     errors.push({ message: error instanceof Error ? error.message : String(error) });
+  }
+
+  // Orders that arrived before their products were catalogued get linked now.
+  if ((entity === 'products' || entity === 'variants') && succeeded > 0) {
+    try {
+      await relinkUnmappedOrderLines(admin, storeId);
+    } catch (relinkError) {
+      errors.push({ message: `Relinking order lines failed: ${relinkError instanceof Error ? relinkError.message : String(relinkError)}` });
+    }
   }
 
   const failed = received - succeeded;
